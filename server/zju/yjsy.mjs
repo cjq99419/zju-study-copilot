@@ -1,0 +1,296 @@
+/**
+ * 研究生教务系统 (yjsy.zju.edu.cn) adapter.
+ *
+ * Flow: CAS ticket -> `validateLogin` token -> per-term `queryXskbByLoginUser`.
+ * The timetable payload nests classes under `result.kcbMap[day][period]`; a
+ * two-period class therefore shows up in two buckets and must be de-duplicated.
+ */
+
+import {fetchWithJar} from './http-client.mjs';
+
+const CAS_SERVICE = 'https://yjsy.zju.edu.cn/dashboard/analysis';
+const YJSY_BASE = 'https://yjsy.zju.edu.cn';
+
+/** ZJU class periods 1..15 (minutes are wall-clock, Asia/Shanghai). */
+export const ZJU_PERIOD_TIMES = Object.freeze({
+  1: {start: '08:00', end: '08:45'},
+  2: {start: '08:50', end: '09:35'},
+  3: {start: '10:00', end: '10:45'},
+  4: {start: '10:50', end: '11:35'},
+  5: {start: '11:40', end: '12:25'},
+  6: {start: '13:25', end: '14:10'},
+  7: {start: '14:15', end: '15:00'},
+  8: {start: '15:05', end: '15:50'},
+  9: {start: '16:15', end: '17:00'},
+  10: {start: '17:05', end: '17:50'},
+  11: {start: '18:50', end: '19:35'},
+  12: {start: '19:40', end: '20:25'},
+  13: {start: '20:30', end: '21:15'},
+  14: {start: '21:20', end: '22:05'},
+  15: {start: '22:10', end: '22:55'},
+});
+
+/** 学期代码: 13=秋, 14=冬, 11=春, 12=夏. */
+export const YJSY_TERMS = Object.freeze({
+  13: '秋季学期',
+  14: '冬季学期',
+  11: '春季学期',
+  12: '夏季学期',
+});
+
+export async function readJson(res) {
+  if (!res) return null;
+  try {
+    if (typeof res.json === 'function') return await res.json();
+  } catch {
+    /* fall through to text parsing */
+  }
+  try {
+    if (typeof res.text === 'function') {
+      const text = await res.text();
+      return text ? JSON.parse(text) : null;
+    }
+  } catch {
+    /* ignore */
+  }
+  return null;
+}
+
+async function readText(res) {
+  if (!res || typeof res.text !== 'function') return '';
+  try {
+    return String(await res.text());
+  } catch {
+    return '';
+  }
+}
+
+function extractTicket(text) {
+  const match = String(text || '').match(/[?&]ticket=([^&"'#\s]+)/);
+  if (!match) return '';
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return match[1];
+  }
+}
+
+export async function authenticateYjsy(jar, {fetchImpl = fetch} = {}) {
+  const loginUrl = `https://zjuam.zju.edu.cn/cas/login?service=${encodeURIComponent(CAS_SERVICE)}`;
+  const {res, nextUrl} = await fetchWithJar(jar, loginUrl, {
+    fetchImpl,
+    stopAt: (next) => next.includes('ticket='),
+  });
+
+  let ticket = extractTicket(nextUrl);
+  if (!ticket) {
+    // The redirect was followed (or the ticket lives in a 200 body link).
+    ticket = extractTicket(await readText(res));
+  }
+  if (!ticket) {
+    return {
+      ok: false,
+      status: 'auth_failed',
+      message: '统一身份认证未返回登录票据，请重新登录。',
+    };
+  }
+
+  const validateUrl = `${YJSY_BASE}/dataapi/sys/cas/client/validateLogin?ticket=${encodeURIComponent(ticket)}&service=${encodeURIComponent(CAS_SERVICE)}`;
+  const {res: validateRes} = await fetchWithJar(jar, validateUrl, {fetchImpl});
+  const payload = await readJson(validateRes);
+  const result = payload?.result ?? payload?.data ?? payload ?? {};
+  const token = result?.token ?? payload?.token ?? '';
+  if (!token) {
+    return {
+      ok: false,
+      status: 'auth_failed',
+      message: '研究生教务系统登录失败：未获取访问令牌。',
+    };
+  }
+
+  return {
+    ok: true,
+    status: 'authenticated',
+    token: String(token),
+    userInfo: result?.userInfo ?? result?.user ?? result?.user_info ?? null,
+  };
+}
+
+function pickFirst(...values) {
+  for (const value of values) {
+    if (value !== undefined && value !== null && String(value).trim() !== '') {
+      return value;
+    }
+  }
+  return '';
+}
+
+function parseWeeks(rawWeeks, rawList) {
+  if (Array.isArray(rawList)) {
+    const fromList = rawList
+      .map((item) => Number(item))
+      .filter((item) => Number.isFinite(item) && item > 0);
+    if (fromList.length) {
+      return [...new Set(fromList)].sort((a, b) => a - b);
+    }
+  }
+  const text = String(rawWeeks ?? '').trim();
+  if (!text) return [];
+  const weeks = new Set();
+  const rangePattern = /(\d+)\s*[-~至]\s*(\d+)/g;
+  let match;
+  while ((match = rangePattern.exec(text))) {
+    const start = Number(match[1]);
+    const end = Number(match[2]);
+    if (start > 0 && end >= start && end <= 60) {
+      for (let week = start; week <= end; week += 1) weeks.add(week);
+    }
+  }
+  for (const single of text.match(/\d+/g) || []) {
+    const value = Number(single);
+    if (value > 0 && value <= 60) weeks.add(value);
+  }
+  return [...weeks].sort((a, b) => a - b);
+}
+
+function periodTime(period) {
+  const entry = ZJU_PERIOD_TIMES[Number(period)];
+  return entry ? entry : {start: '', end: ''};
+}
+
+function oddEvenLabel(dsz, dszMc) {
+  const label = String(dszMc || '').trim();
+  if (label) return label;
+  const value = String(dsz ?? '').trim();
+  if (value === '1') return '单周';
+  if (value === '2') return '双周';
+  return '';
+}
+
+function formatLocation(...parts) {
+  const text = parts
+    .map((part) => String(part ?? '').trim())
+    .filter(Boolean)
+    .join(' ');
+  return text;
+}
+
+function cellItems(cell) {
+  if (!cell) return [];
+  if (Array.isArray(cell)) return cell;
+  if (Array.isArray(cell.pyKcbjSjddVOList)) return cell.pyKcbjSjddVOList;
+  if (Array.isArray(cell.list)) return cell.list;
+  return [];
+}
+
+/**
+ * Fetch and normalize a graduate timetable.
+ *
+ * @returns `Array<{source, sourceId, code, name, teacher, semester, campus,
+ *   location, schedule}>`
+ */
+export async function fetchYjsyTimetable(
+  jar,
+  {
+    academicYear = new Date().getFullYear(),
+    semesters = ['13', '14', '11', '12'],
+    token,
+    fetchImpl = fetch,
+  } = {},
+) {
+  const courses = new Map();
+  const seenSlots = new Set();
+
+  for (const pkxq of semesters) {
+    const url = `${YJSY_BASE}/dataapi/py/pyKcbj/queryXskbByLoginUser?xn=${encodeURIComponent(academicYear)}&pkxq=${encodeURIComponent(pkxq)}`;
+    const {res} = await fetchWithJar(jar, url, {
+      fetchImpl,
+      headers: token ? {'X-Access-Token': String(token)} : {},
+    });
+    if (!res || !res.ok) continue;
+
+    const payload = await readJson(res);
+    const kcbMap =
+      payload?.result?.kcbMap ?? payload?.data?.kcbMap ?? payload?.kcbMap;
+    if (!kcbMap || typeof kcbMap !== 'object') continue;
+
+    for (const dayKey of Object.keys(kcbMap)) {
+      const dayBucket = kcbMap[dayKey];
+      if (!dayBucket || typeof dayBucket !== 'object') continue;
+      for (const periodKey of Object.keys(dayBucket)) {
+        for (const item of cellItems(dayBucket[periodKey])) {
+          addYjsyItem(courses, seenSlots, item, {
+            pkxq,
+            dayKey,
+            defaultPeriod: periodKey,
+          });
+        }
+      }
+    }
+  }
+
+  return [...courses.values()];
+}
+
+function addYjsyItem(courses, seenSlots, item, {pkxq, dayKey, defaultPeriod}) {
+  if (!item || typeof item !== 'object') return;
+
+  const name = String(item.kcmc ?? item.kcmcVo ?? '').trim();
+  const courseId = String(
+    pickFirst(item.kcbjId, item.kcbj_id, item.kckId, item.bjbh, name),
+  ).trim();
+  if (!courseId) return;
+
+  const dayOfWeek = Number(pickFirst(item.xqj, dayKey)) || 0;
+  const startPeriod = Number(pickFirst(item.ksjc, defaultPeriod)) || 0;
+  let endPeriod = Number(item.jsjc) || startPeriod;
+  if (endPeriod < startPeriod) endPeriod = startPeriod;
+
+  const termCode = String(pickFirst(item.pkxq, pkxq));
+  const termLabel = String(pickFirst(item.pkxqMc, YJSY_TERMS[termCode] || termCode));
+  const slotKey = `${courseId}|${dayOfWeek}|${startPeriod}|${endPeriod}|${termCode}`;
+  if (seenSlots.has(slotKey)) return;
+  seenSlots.add(slotKey);
+
+  const teacher = String(pickFirst(item.xm, item.jsxm, item.teacher)).trim();
+  const campus = String(item.xqmc ?? '').trim();
+  const building = String(pickFirst(item.jxl, item.jxlmc)).trim();
+  const room = String(pickFirst(item.cdmc, item.room)).trim();
+  const location = formatLocation(campus, building, room);
+  const startTime = periodTime(startPeriod).start;
+  const endTime = periodTime(endPeriod).end;
+  const weeks = parseWeeks(pickFirst(item.zc, item.zcd), item.zcList);
+
+  let course = courses.get(courseId);
+  if (!course) {
+    course = {
+      source: 'yjsy',
+      sourceId: courseId,
+      code: String(pickFirst(item.kckId, item.kcbjId, item.bjbh)).trim(),
+      name: name || courseId,
+      teacher,
+      semester: termLabel || String(academicYear),
+      campus,
+      location,
+      schedule: [],
+    };
+    courses.set(courseId, course);
+  } else {
+    if (!course.teacher && teacher) course.teacher = teacher;
+    if (!course.campus && campus) course.campus = campus;
+    if (!course.location && location) course.location = location;
+  }
+
+  course.schedule.push({
+    dayOfWeek,
+    startPeriod,
+    endPeriod,
+    startTime,
+    endTime,
+    weeks,
+    oddEven: oddEvenLabel(item.dsz, item.dszMc),
+    room: formatLocation(building, room),
+    termLabel,
+    rawText: String(item.sjdd ?? ''),
+  });
+}
