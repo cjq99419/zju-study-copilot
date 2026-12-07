@@ -1,0 +1,36 @@
+# 求是学伴（ZJU Study Copilot）本地容器编排
+#
+#   docker compose up -d --build      # 启动
+#   docker compose logs -f            # 看日志
+#   docker compose down               # 停止（数据仍在 ./data）
+#
+# 端口默认只绑定到 127.0.0.1：统一身份认证凭证、CookieJar 和课程原文
+# 都只存在这台机器上，不暴露到局域网/公网。
+
+services:
+  study-copilot:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: zju-study-copilot:local
+    container_name: zju-study-copilot
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:4176:4176"
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: "4176"
+      ZSC_DATA_DIR: /data
+      ZSC_PYTHON: python3
+      TZ: Asia/Shanghai
+    volumes:
+      - ./data:/data
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4176/').then(()=>process.exit(0)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
