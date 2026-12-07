@@ -635,13 +635,17 @@ describe('createStudyCopilot', () => {
     assert.ok(events.some((event) => event.type === 'error'));
   });
 
-  test('未注入 streamFn 时会尝试加载 ../llm/client.mjs（本分支尚未合入 → 明确报错）', async () => {
-    const copilot = createStudyCopilot({ db: shared.db, knowledgeIndex: index, llmModel: makeModel() });
+  test('未注入 streamFn 时自动懒加载 ../llm/client.mjs 并透传 fetchImpl', async () => {
+    const fetchImpl = async () => new Response('data: {"choices":[{"delta":{"content":"你好，我可以帮你梳理课程重点。"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', {
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' }
+    });
+    const copilot = createStudyCopilot({ db: shared.db, knowledgeIndex: index, llmModel: makeModel(), fetchImpl });
     const { events, emit } = collectEvents();
     const result = await copilot.ask({ messages: [{ role: 'user', content: '你好' }], emit });
-    assert.equal(result.ok, false);
-    assert.match(result.error, /LLM 客户端不可用/);
-    assert.ok(events.some((event) => event.type === 'error'));
+    assert.equal(result.ok, true);
+    assert.match(result.content, /课程重点/);
+    assert.ok(events.some((event) => event.type === 'done'));
   });
 
   test('工具循环到上限会停下并给出可读提示', async () => {
