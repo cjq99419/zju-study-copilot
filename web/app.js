@@ -1,0 +1,5230 @@
+/* ==========================================================================
+   求是学伴 · ZJU Study Copilot — Live Web Client
+   Vanilla ES2020, zero build step, zero third-party dependencies.
+   All data comes from the local /api/* server; nothing personal is bundled.
+   ========================================================================== */
+
+(function () {
+  "use strict";
+
+  /* ========================================================================
+     Inline SVG icon library (no external CDN)
+     ======================================================================== */
+  const ICONS = {
+    home: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1V10Z"/></svg>',
+    calendar: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2.5"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>',
+    book: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2Z"/></svg>',
+    sparkles: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 4.2L18.5 9l-4.6 1.8L12 15l-1.9-4.2L5.5 9l4.6-1.8L12 3z"/><path d="M19 15l.9 2 .9.4-.9.4-.9 2-.9-2-.9-.4.9-.4.9-2z"/></svg>',
+    settings: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>',
+    check: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>',
+    clock: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+    pin: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>',
+    user: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>',
+    play: '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M6 4.75a1.25 1.25 0 0 1 1.9-1.07l11.5 7.25a1.25 1.25 0 0 1 0 2.14l-11.5 7.25A1.25 1.25 0 0 1 6 19.25V4.75Z"/></svg>',
+    shield: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/></svg>',
+    download: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></svg>',
+    upload: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/></svg>',
+    search: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
+    refresh: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>',
+    file: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/></svg>',
+    arrowRight: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 5l7 7-7 7"/></svg>',
+    arrowLeft: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5M11 19l-7-7 7-7"/></svg>',
+    send: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>',
+    copy: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
+    target: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.5"/></svg>',
+    alert: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/><path d="M12 9v4M12 17h.01"/></svg>',
+    external: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><path d="M15 3h6v6"/><path d="M10 14 21 3"/></svg>',
+    chevronDown: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>',
+    folder: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>',
+    eye: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>',
+    trash: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg>'
+  };
+
+  /* ========================================================================
+     Application state
+     ======================================================================== */
+  const state = {
+    view: "dashboard",
+    theme: "light",
+    sidebarCollapsed: false,
+    mobileMenuOpen: false,
+    booted: false,
+    bootError: "",
+    aligning: false,
+    accountDraft: { studentId: "", password: "" },
+    markdownPreview: null,
+    lastRenderedView: "",
+
+    settings: {},
+    vault: {},
+    models: [],
+    bindings: {},
+    parsers: [],
+    syncLogs: [],
+    indexStats: {},
+    counts: {},
+    syncProgress: { running: false, stage: "idle", percent: 0, detail: "" },
+    syncTimer: null,
+    syncRunning: false,
+
+    courses: [],
+    details: new Map(),
+    assignments: [],
+    detailsLoading: false,
+
+    activeCourseId: "",
+    activeLessonId: "",
+    lessonData: null,
+    lessonLoading: false,
+    noteStyle: "detailed",
+    activeSlidePage: null,
+    expandedAsr: new Set(),
+
+    courseTab: "lessons",
+    courseSearch: "",
+    courseSemester: "all",
+
+    hwFilter: "all-todo",
+    expandedHw: new Set(),
+
+    scheduleMode: "week",
+    weekOffset: 0,
+
+    copilot: {
+      messages: [],
+      loaded: false,
+      streaming: false,
+      status: "",
+      streamContent: "",
+      streamCitations: [],
+      streamError: "",
+      courseIds: new Set(),
+      docTypes: new Set(["course", "lesson", "slide", "asr", "assignment", "material"]),
+      abort: null
+    },
+    citationIndex: new Map(),
+
+    evidence: null,
+    evidenceLoading: false,
+
+    settingsTab: "account",
+    editingModelId: "",
+    modelDraft: null,
+    upload: { courseId: "", lessonId: "", autoAlign: true, files: [], busy: false },
+
+    onboarding: {
+      open: false,
+      step: 1,
+      identityType: "yjsy",
+      sources: { jw: true, zhiyun: true, courses: true },
+      busy: false,
+      status: "",
+      modelStatus: "",
+      demoBusy: false
+    },
+    captcha: { open: false, pending: "", execution: "", image: "", error: "", busy: false }
+  };
+
+  const PERIODS = [
+    { n: 1, start: "08:00", end: "08:45" },
+    { n: 2, start: "08:50", end: "09:35" },
+    { n: 3, start: "09:50", end: "10:35" },
+    { n: 4, start: "10:40", end: "11:25" },
+    { n: 5, start: "11:30", end: "12:15" },
+    { n: 6, start: "13:15", end: "14:00" },
+    { n: 7, start: "14:05", end: "14:50" },
+    { n: 8, start: "15:05", end: "15:50" },
+    { n: 9, start: "15:55", end: "16:40" },
+    { n: 10, start: "16:45", end: "17:30" },
+    { n: 11, start: "18:30", end: "19:15" },
+    { n: 12, start: "19:20", end: "20:05" },
+    { n: 13, start: "20:15", end: "21:00" },
+    { n: 14, start: "21:05", end: "21:50" }
+  ];
+
+  /* ========================================================================
+     Small utilities
+     ======================================================================== */
+  const esc = (value) =>
+    String(value === null || value === undefined ? "" : value)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+
+  const pick = (obj, ...keys) => {
+    if (!obj || typeof obj !== "object") return undefined;
+    for (const key of keys) {
+      const value = obj[key];
+      if (value !== undefined && value !== null && value !== "") return value;
+    }
+    return undefined;
+  };
+
+  const asArray = (value) => (Array.isArray(value) ? value : value === undefined || value === null ? [] : [value]);
+  const asText = (value) => {
+    if (value === null || value === undefined) return "";
+    if (typeof value === "string") return value.trim();
+    if (Array.isArray(value)) return value.map(asText).filter(Boolean).join("\n");
+    if (typeof value === "object") return asText(pick(value, "text", "markdown", "content", "summary", "title"));
+    return String(value);
+  };
+  const clamp = (n, min, max) => Math.max(min, Math.min(max, n));
+
+  const pad2 = (n) => String(n).padStart(2, "0");
+  const isoOf = (date) => `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
+  const todayIso = () => isoOf(new Date());
+
+  const parseIsoDate = (value) => {
+    const match = String(value || "").match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+    if (!match) return null;
+    const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+    return Number.isNaN(date.getTime()) ? null : date;
+  };
+
+  const fmtDate = (value) => {
+    const date = parseIsoDate(value);
+    if (!date) return String(value || "");
+    return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
+  };
+
+  const fmtDateTime = (value) => {
+    const raw = String(value || "");
+    if (!raw) return "";
+    const date = new Date(raw);
+    if (Number.isNaN(date.getTime())) return raw;
+    return `${isoOf(date)} ${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+  };
+
+  const relativeTime = (value) => {
+    const date = new Date(String(value || ""));
+    if (Number.isNaN(date.getTime())) return "";
+    const diffMs = Date.now() - date.getTime();
+    const minutes = Math.round(diffMs / 60000);
+    if (minutes < 1) return "刚刚";
+    if (minutes < 60) return `${minutes} 分钟前`;
+    const hours = Math.round(minutes / 60);
+    if (hours < 24) return `${hours} 小时前`;
+    const days = Math.round(hours / 24);
+    if (days < 30) return `${days} 天前`;
+    return fmtDate(isoOf(date));
+  };
+
+  const fmtDuration = (seconds) => {
+    const total = Math.max(0, Math.round(Number(seconds) || 0));
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = total % 60;
+    return h > 0 ? `${h}:${pad2(m)}:${pad2(s)}` : `${m}:${pad2(s)}`;
+  };
+
+  const replayAt = (url, seconds) => {
+    const base = String(url || "");
+    if (!base) return "";
+    if (!seconds) return base;
+    return base.includes("#") ? base : `${base}#t=${Math.round(Number(seconds) || 0)}`;
+  };
+
+  const fmtBytes = (bytes) => {
+    const n = Number(bytes) || 0;
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
+    return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`;
+  };
+
+  const parseTimeToMinutes = (value) => {
+    const match = String(value || "").match(/^(\d{1,2})[:：](\d{2})/);
+    if (!match) return null;
+    return Number(match[1]) * 60 + Number(match[2]);
+  };
+
+  const periodAt = (time) => {
+    const minutes = parseTimeToMinutes(time);
+    if (minutes === null) return null;
+    for (const period of PERIODS) {
+      if (minutes >= parseTimeToMinutes(period.start) - 5 && minutes < parseTimeToMinutes(period.end) + 5) return period.n;
+    }
+    return null;
+  };
+
+  const weekdayIndex = (date) => (date.getDay() + 6) % 7; // Monday = 0
+
+  const weekStart = (offset) => {
+    const now = new Date();
+    now.setHours(0, 0, 0, 0);
+    const start = new Date(now);
+    start.setDate(now.getDate() - weekdayIndex(now) + offset * 7);
+    return start;
+  };
+
+  const addDays = (date, days) => {
+    const next = new Date(date);
+    next.setDate(next.getDate() + days);
+    return next;
+  };
+
+  const deadlineOf = (assignment) => {
+    const dueDate = String(pick(assignment, "dueDate", "due_date") || "");
+    const dueTime = String(pick(assignment, "dueTime", "due_time") || "");
+    const dueText = String(pick(assignment, "dueText", "due_text") || "");
+    const completed = Boolean(pick(assignment, "completed", "done"));
+    if (!dueDate) {
+      return { label: dueText || "未标注截止时间", date: null, overdue: false, tone: "muted", dueDate: "", dueTime: "" };
+    }
+    const time = /^\d{1,2}:\d{2}$/.test(dueTime) ? dueTime : "23:59";
+    const [hour, minute] = time.split(":").map(Number);
+    const date = parseIsoDate(dueDate);
+    const deadline = date ? new Date(date.getFullYear(), date.getMonth(), date.getDate(), hour, minute) : null;
+    const now = new Date();
+    const overdue = Boolean(deadline && !completed && deadline.getTime() < now.getTime());
+    const sameDay = dueDate === todayIso();
+    const days = deadline ? Math.ceil((deadline.getTime() - now.getTime()) / 86400000) : 99;
+    const tone = completed ? "done" : overdue ? "overdue" : sameDay || days <= 1 ? "urgent" : days <= 7 ? "soon" : "later";
+    const label = dueTime ? `${fmtDate(dueDate)} ${dueTime}` : `${fmtDate(dueDate)}（具体时刻未注明）`;
+    return { label, date: deadline, overdue, tone, dueDate, dueTime };
+  };
+
+  const toneBadge = (tone) => {
+    if (tone === "overdue") return "badge-rose";
+    if (tone === "urgent") return "badge-rose";
+    if (tone === "soon") return "badge-amber";
+    if (tone === "done") return "badge-emerald";
+    return "badge-neutral";
+  };
+
+  const sourceLabel = (source) => {
+    if (source === "courses") return "学在浙大";
+    if (source === "asr") return "课堂口头提取";
+    if (source === "local") return "本地资料";
+    return "手动添加";
+  };
+
+  /* ========================================================================
+     HTTP client
+     ======================================================================== */
+  const api = async (path, options = {}) => {
+    const { method = "GET", body, headers = {} } = options;
+    const init = { method, headers: { ...headers } };
+    if (body !== undefined) {
+      init.headers["content-type"] = "application/json";
+      init.body = JSON.stringify(body);
+    }
+    let response;
+    try {
+      response = await fetch(path, init);
+    } catch (err) {
+      throw new Error(`无法连接本地服务：${err && err.message ? err.message : "网络错误"}`);
+    }
+    const raw = await response.text();
+    let data = null;
+    if (raw) {
+      try {
+        data = JSON.parse(raw);
+      } catch (_) {
+        data = null;
+      }
+    }
+    if (!response.ok) {
+      const message =
+        (data && (data.error || data.message || (data.errors && data.errors[0]))) ||
+        `请求失败（HTTP ${response.status}）`;
+      const error = new Error(String(message));
+      error.status = response.status;
+      error.payload = data;
+      throw error;
+    }
+    return data || {};
+  };
+
+  /* ========================================================================
+     Toasts, clipboard, downloads
+     ======================================================================== */
+  const toast = (message, kind = "info") => {
+    const container = document.getElementById("toast-container");
+    if (!container) return;
+    const el = document.createElement("div");
+    el.className = "toast";
+    const dotColor = kind === "success" ? "#10B981" : kind === "warn" ? "#F59E0B" : kind === "error" ? "#E11D48" : "#60A5FA";
+    el.innerHTML = `<span style="width:8px;height:8px;border-radius:999px;background:${dotColor};flex-shrink:0"></span><span>${esc(message)}</span>`;
+    container.appendChild(el);
+    setTimeout(() => {
+      el.style.opacity = "0";
+      el.style.transform = "translateY(8px)";
+      el.style.transition = "all 0.2s ease";
+      setTimeout(() => el.remove(), 220);
+    }, 3600);
+  };
+
+  const copyText = async (text, okMessage = "已复制到剪贴板") => {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(String(text || ""));
+        toast(okMessage, "success");
+        return;
+      }
+    } catch (_) {
+      /* fall through to the textarea fallback */
+    }
+    const area = document.createElement("textarea");
+    area.value = String(text || "");
+    document.body.appendChild(area);
+    area.select();
+    try {
+      document.execCommand("copy");
+      toast(okMessage, "success");
+    } catch (_) {
+      toast("复制失败，请手动选择文本复制", "warn");
+    }
+    area.remove();
+  };
+
+  const downloadText = (filename, content, mime = "text/plain;charset=utf-8") => {
+    const blob = new Blob([String(content || "")], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+  };
+
+  const downloadBlob = (filename, blob) => {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+  };
+
+  const readFileAsBase64 = (file) =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = String(reader.result || "");
+        const comma = result.indexOf(",");
+        resolve(comma >= 0 ? result.slice(comma + 1) : result);
+      };
+      reader.onerror = () => reject(new Error(`读取文件失败：${file.name}`));
+      reader.readAsDataURL(file);
+    });
+
+  /* ========================================================================
+     Markdown rendering (safe subset, no third-party library)
+     ======================================================================== */
+  const inlineMarkdown = (value) => {
+    let text = esc(value);
+    text = text.replace(/`([^`\n]+)`/g, (_, code) => `<code>${code}</code>`);
+    text = text.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+    text = text.replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, "$1<em>$2</em>");
+    text = text.replace(/\[([^[\]\n]{1,200})\]\((cite:\/\/[^)\s]+)\)/g, (_, label, href) => {
+      const id = href.replace("cite://", "");
+      return `<button type="button" class="cite-inline" data-open-evidence="${esc(id)}" title="查看原文证据">${label}</button>`;
+    });
+    text = text.replace(/\[([^[\]\n]{1,200})\]\((https?:\/\/[^)\s]+)\)/g, (_, label, href) => {
+      return `<a href="${href}" target="_blank" rel="noreferrer noopener">${label}${ICONS.external}</a>`;
+    });
+    return text;
+  };
+
+  const renderMarkdown = (markdown) => {
+    const lines = String(markdown || "").replace(/\r\n/g, "\n").split("\n");
+    const html = [];
+    let mode = "paragraph";
+    let buffer = [];
+    let listTag = "ul";
+    let inCode = false;
+    let codeBuffer = [];
+
+    const flushParagraph = () => {
+      if (!buffer.length) return;
+      html.push(`<p>${inlineMarkdown(buffer.join(" "))}</p>`);
+      buffer = [];
+    };
+    const closeList = () => {
+      if (mode === "list") {
+        html.push(`</${listTag}>`);
+        mode = "paragraph";
+      }
+    };
+
+    const splitTableRow = (row) =>
+      row
+        .replace(/^\|/, "")
+        .replace(/\|$/, "")
+        .split("|")
+        .map((cell) => cell.trim());
+
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i];
+      if (/^```/.test(line.trim())) {
+        if (!inCode) {
+          flushParagraph();
+          closeList();
+          inCode = true;
+          codeBuffer = [];
+        } else {
+          html.push(`<pre><code>${esc(codeBuffer.join("\n"))}</code></pre>`);
+          inCode = false;
+        }
+        continue;
+      }
+      if (inCode) {
+        codeBuffer.push(line);
+        continue;
+      }
+      const trimmed = line.trim();
+      if (!trimmed) {
+        flushParagraph();
+        closeList();
+        continue;
+      }
+      if (
+        trimmed.startsWith("|") &&
+        i + 1 < lines.length &&
+        /^\|?[\s:|-]+\|?$/.test(lines[i + 1].trim()) &&
+        lines[i + 1].includes("-")
+      ) {
+        flushParagraph();
+        closeList();
+        const header = splitTableRow(trimmed);
+        const rows = [];
+        i += 1;
+        while (i + 1 < lines.length && lines[i + 1].trim().startsWith("|")) {
+          i += 1;
+          rows.push(splitTableRow(lines[i].trim()));
+        }
+        html.push(
+          `<table><thead><tr>${header.map((cell) => `<th>${inlineMarkdown(cell)}</th>`).join("")}</tr></thead><tbody>${rows
+            .map((row) => `<tr>${row.map((cell) => `<td>${inlineMarkdown(cell)}</td>`).join("")}</tr>`)
+            .join("")}</tbody></table>`
+        );
+        continue;
+      }
+      const heading = trimmed.match(/^(#{1,4})\s+(.*)$/);
+      if (heading) {
+        flushParagraph();
+        closeList();
+        const level = heading[1].length;
+        html.push(`<h${level}>${inlineMarkdown(heading[2])}</h${level}>`);
+        continue;
+      }
+      if (/^([-*_])\1{2,}$/.test(trimmed)) {
+        flushParagraph();
+        closeList();
+        html.push("<hr/>");
+        continue;
+      }
+      if (/^>\s?/.test(trimmed)) {
+        flushParagraph();
+        closeList();
+        html.push(`<blockquote>${inlineMarkdown(trimmed.replace(/^>\s?/, ""))}</blockquote>`);
+        continue;
+      }
+      const bullet = trimmed.match(/^[-*+]\s+(.*)$/);
+      const ordered = trimmed.match(/^\d+[.)]\s+(.*)$/);
+      if (bullet || ordered) {
+        flushParagraph();
+        const tag = bullet ? "ul" : "ol";
+        if (mode !== "list") {
+          listTag = tag;
+          html.push(`<${tag}>`);
+          mode = "list";
+        } else if (listTag !== tag) {
+          html.push(`</${listTag}>`);
+          listTag = tag;
+          html.push(`<${tag}>`);
+        }
+        html.push(`<li>${inlineMarkdown((bullet || ordered)[1])}</li>`);
+        continue;
+      }
+      if (mode === "list") closeList();
+      buffer.push(trimmed);
+    }
+    if (inCode && codeBuffer.length) html.push(`<pre><code>${esc(codeBuffer.join("\n"))}</code></pre>`);
+    flushParagraph();
+    closeList();
+    return html.join("\n");
+  };
+
+  /* ========================================================================
+     Shell rendering: sidebar / topbar / banners
+     ======================================================================== */
+  const pendingAssignments = () => state.assignments.filter((a) => !pick(a, "completed", "done"));
+
+  const allLessons = () => {
+    const rows = [];
+    for (const detail of state.details.values()) {
+      const course = detail.course || state.courses.find((c) => c.id === detail.courseId);
+      for (const lesson of asArray(detail.lessons)) rows.push({ course, lesson });
+    }
+    rows.sort((a, b) => String(b.lesson.date || "").localeCompare(String(a.lesson.date || "")));
+    return rows;
+  };
+
+  const courseById = (id) => state.courses.find((c) => c.id === id) || (state.details.get(id) || {}).course || null;
+
+  const lessonsByDateDesc = (detail) =>
+    asArray(detail && detail.lessons).slice().sort((a, b) => {
+      const dateOrder = String(b.date || "").localeCompare(String(a.date || ""));
+      if (dateOrder) return dateOrder;
+      return (Number(pick(b, "indexNum", "index_num")) || 0) - (Number(pick(a, "indexNum", "index_num")) || 0);
+    });
+
+  const defaultLessonFor = (detail) => {
+    const lessons = lessonsByDateDesc(detail);
+    const today = todayIso();
+    const past = lessons.filter((lesson) => String(lesson.date || "").slice(0, 10) <= today && lesson.date);
+    return past[0] || lessons[0] || null;
+  };
+
+  const lessonById = (id) => {
+    for (const detail of state.details.values()) {
+      const lesson = asArray(detail.lessons).find((item) => item.id === id);
+      if (lesson) return { course: detail.course, lesson };
+    }
+    return null;
+  };
+
+  const renderSidebar = () => {
+    const sidebar = document.getElementById("sidebar");
+    const backdrop = document.getElementById("sidebar-backdrop");
+    if (!sidebar) return;
+    sidebar.classList.toggle("is-collapsed", state.sidebarCollapsed);
+    sidebar.classList.toggle("is-mobile-open", state.mobileMenuOpen);
+    if (backdrop) backdrop.hidden = !state.mobileMenuOpen;
+
+    const pending = pendingAssignments().length;
+    const navItems = [
+      { id: "dashboard", label: "学习总览", icon: "home", badge: pending > 0 ? String(pending) : "" },
+      { id: "schedule", label: "课表与日程", icon: "calendar", badge: "" },
+      { id: "courses", label: "我的课程", icon: "book", badge: state.courses.length ? String(state.courses.length) : "" },
+      { id: "copilot", label: "AI 复习私教", icon: "sparkles", badge: "溯源" },
+      { id: "settings", label: "同步与设置", icon: "settings", badge: "" }
+    ];
+    const activeNav = state.view === "course-detail" || state.view === "lesson-studio" ? "courses" : state.view;
+    const nav = document.getElementById("sidebar-nav");
+    if (nav) {
+      nav.innerHTML = navItems
+        .map(
+          (item) => `
+        <button type="button" class="nav-item ${activeNav === item.id ? "is-active" : ""}" data-nav="${item.id}" title="${esc(item.label)}">
+          <span class="nav-icon">${ICONS[item.icon]}</span>
+          <span class="nav-label">${esc(item.label)}</span>
+          ${item.badge ? `<span class="nav-badge">${esc(item.badge)}</span>` : ""}
+        </button>`
+        )
+        .join("");
+    }
+
+    const shortcuts = allLessons()
+      .filter(({ lesson }) => pick(lesson, "noteStatus", "note_status") === "ready")
+      .slice(0, 3);
+    const shortcutsHost = document.getElementById("sidebar-shortcuts");
+    if (shortcutsHost) {
+      shortcutsHost.innerHTML = shortcuts.length
+        ? shortcuts
+            .map(({ course, lesson }) => {
+              const active =
+                state.view === "lesson-studio" && state.activeCourseId === (course && course.id) && state.activeLessonId === lesson.id;
+              return `
+              <button type="button" class="shortcut-item ${active ? "is-active" : ""}" data-open-studio="${esc((course && course.id) || "")}|${esc(lesson.id)}">
+                <span class="shortcut-dot" style="background:${esc((course && course.color) || "#1D5BBF")}"></span>
+                <span class="shortcut-meta">
+                  <span class="shortcut-title">${esc((course && course.name) || "")} · 第 ${esc(pick(lesson, "indexNum", "index_num") || "")} 讲</span>
+                  <span class="shortcut-sub">${esc(lesson.title || "")}</span>
+                </span>
+              </button>`;
+            })
+            .join("")
+        : `<div class="timetable-empty-note">完成首次同步后，这里会出现已生成对齐笔记的课次。</div>`;
+    }
+
+    const identity = document.getElementById("sidebar-identity");
+    if (identity) {
+      const configured = Boolean(state.vault && state.vault.configured);
+      const masked = (state.vault && state.vault.usernameMasked) || "";
+      const identityLabel = state.settings.identityType === "zdbk" ? "本科生 (zdbk)" : "研究生 (yjsy)";
+      identity.innerHTML = `
+        <span class="identity-avatar">浙</span>
+        <div class="local-identity-text">
+          <div class="identity-name mono">${esc(configured ? masked : "未连接浙大账号")}</div>
+          <div class="identity-meta">${esc(configured ? `${identityLabel} · 本机加密` : "仅本机运行 · 未上传云端")}</div>
+        </div>`;
+    }
+  };
+
+  const renderTopbar = () => {
+    const breadcrumb = document.getElementById("topbar-breadcrumb");
+    const course = courseById(state.activeCourseId);
+    const lessonInfo = state.activeLessonId ? lessonById(state.activeLessonId) : null;
+
+    if (breadcrumb) {
+      if (state.view === "dashboard") {
+        breadcrumb.innerHTML = `<span class="crumb-current">学习总览</span>${
+          state.settings.academicYear ? `<span class="badge badge-blue" style="margin-left:6px">${esc(String(state.settings.academicYear))} 学年</span>` : ""
+        }`;
+      } else if (state.view === "schedule") {
+        breadcrumb.innerHTML = `<span class="crumb-current">课表与日程</span>`;
+      } else if (state.view === "courses") {
+        breadcrumb.innerHTML = `<span class="crumb-current">我的课程</span>`;
+      } else if (state.view === "course-detail") {
+        breadcrumb.innerHTML = `
+          <button type="button" class="crumb-btn" data-nav="courses">我的课程</button>
+          <span class="crumb-sep">/</span>
+          <span class="crumb-current">${esc((course && course.name) || "课程")}</span>`;
+      } else if (state.view === "lesson-studio") {
+        const lesson = (lessonInfo && lessonInfo.lesson) || state.lessonData || {};
+        breadcrumb.innerHTML = `
+          <button type="button" class="crumb-btn" data-nav="courses">我的课程</button>
+          <span class="crumb-sep">/</span>
+          <button type="button" class="crumb-btn" data-open-course="${esc(state.activeCourseId)}">${esc((course && course.name) || "课程")}</button>
+          <span class="crumb-sep">/</span>
+          <span class="crumb-current">第 ${esc(pick(lesson, "indexNum", "index_num") || "")} 讲 · PPT×ASR 对齐笔记</span>`;
+      } else if (state.view === "copilot") {
+        breadcrumb.innerHTML = `<span class="crumb-current">AI 复习私教</span><span class="badge badge-violet" style="margin-left:6px">可溯源问答</span>`;
+      } else if (state.view === "settings") {
+        breadcrumb.innerHTML = `<span class="crumb-current">同步中心与设置</span>`;
+      }
+    }
+
+    const statusStrip = document.getElementById("sync-status-strip");
+    if (statusStrip) {
+      const sources = state.settings.sources || {};
+      const dotClass = (enabled) => (!enabled ? "is-off" : state.syncRunning ? "is-syncing" : "");
+      const configured = Boolean(state.vault && state.vault.configured);
+      const jwName = state.settings.identityType === "zdbk" ? "本科教务" : "研究生教务";
+      const lastLog = state.syncLogs[0];
+      const lastLabel = lastLog
+        ? `${relativeTime(pick(lastLog, "startedAt", "started_at") || "") || "—"}`
+        : "尚未同步";
+      statusStrip.innerHTML = `
+        <span class="sync-pill" title="教务课表数据源"><span class="sync-dot ${dotClass(sources.jw && configured)}"></span>${jwName}</span>
+        <span class="sync-pill" title="智云课堂 PPT 与 ASR"><span class="sync-dot ${dotClass(sources.zhiyun && configured)}"></span>智云课堂</span>
+        <span class="sync-pill" title="学在浙大作业与课件"><span class="sync-dot ${dotClass(sources.courses && configured)}"></span>学在浙大</span>
+        <span class="sync-time">${state.syncRunning ? "正在多源同步…" : `上次同步：${esc(lastLabel)}`}</span>`;
+    }
+
+    const progressBar = document.getElementById("sync-progress");
+    const progressTrack = document.querySelector("#sync-progress .sync-progress-track");
+    const progressFill = document.getElementById("sync-progress-fill");
+    const progressLabel = document.getElementById("sync-progress-label");
+    if (progressBar) progressBar.hidden = !state.syncRunning;
+    if (state.syncRunning) {
+      const percent = clamp(Number(state.syncProgress.percent) || 0, 0, 100);
+      if (progressFill) progressFill.style.width = `${percent}%`;
+      if (progressTrack) progressTrack.setAttribute("aria-valuenow", String(percent));
+      if (progressLabel) {
+        progressLabel.textContent = `${state.syncProgress.detail || state.syncProgress.stage || "同步中"} ${percent}%`;
+      }
+    }
+
+    const syncBtn = document.getElementById("sync-now-btn");
+    const syncLabel = document.getElementById("sync-now-label");
+    const syncIcon = document.getElementById("sync-now-icon");
+    if (syncBtn) syncBtn.disabled = state.syncRunning;
+    if (syncIcon) syncIcon.classList.toggle("is-spinning", state.syncRunning);
+    if (syncLabel) syncLabel.textContent = state.syncRunning ? "同步中…" : "立即同步";
+
+    const banner = document.getElementById("demo-banner");
+    if (banner) banner.hidden = !state.settings.demoMode;
+  };
+
+  /* ========================================================================
+     Modal & drawer primitives
+     ======================================================================== */
+  const modalRoot = (nested) => document.getElementById(nested ? "nested-modal-root" : "modal-root");
+
+  const openModal = (html, options = {}) => {
+    const root = modalRoot(Boolean(options.nested));
+    if (!root) return;
+    root.innerHTML = html;
+    root.hidden = false;
+    const focusTarget =
+      root.querySelector("[data-autofocus]") ||
+      root.querySelector("input:not([type='hidden']):not([type='file']), select, textarea") ||
+      root.querySelector(".modal-footer .btn-primary") ||
+      root.querySelector(".modal-footer .btn");
+    if (focusTarget && !options.noFocus) {
+      requestAnimationFrame(() => {
+        try {
+          focusTarget.focus();
+        } catch (_) {
+          /* ignore */
+        }
+      });
+    }
+  };
+
+  const closeModal = (nested) => {
+    const root = modalRoot(Boolean(nested));
+    if (!root) return;
+    root.hidden = true;
+    root.innerHTML = "";
+  };
+
+  const closeAllModals = () => {
+    closeModal(false);
+    closeModal(true);
+  };
+
+  const openEvidence = async (id) => {
+    if (!id) return;
+    const drawer = document.getElementById("evidence-drawer");
+    const backdrop = document.getElementById("evidence-drawer-backdrop");
+    if (!drawer || !backdrop) return;
+    drawer.hidden = false;
+    backdrop.hidden = false;
+    const body = document.getElementById("drawer-body");
+    const title = document.getElementById("drawer-title");
+    const kicker = document.getElementById("drawer-kicker");
+    const footer = document.getElementById("drawer-footer");
+    if (title) title.textContent = "引用证据";
+    if (kicker) kicker.textContent = "原文溯源";
+    if (body) body.innerHTML = `<div class="empty-state"><span class="spinner spinner-lg"></span><span>正在读取原始片段…</span></div>`;
+    if (footer) footer.innerHTML = "";
+    state.evidenceLoading = true;
+
+    let evidence = null;
+    try {
+      const data = await api(`/api/copilot/evidence/${encodeURIComponent(id)}`);
+      evidence = data.evidence || null;
+    } catch (err) {
+      const known = state.citationIndex.get(id);
+      if (known) {
+        evidence = known;
+      } else {
+        if (body) {
+          body.innerHTML = `<div class="empty-state"><strong>无法读取该引用</strong><span>${esc(err.message || "片段可能已被重新索引")}</span></div>`;
+        }
+        state.evidenceLoading = false;
+        return;
+      }
+    }
+    state.evidence = evidence;
+    state.evidenceLoading = false;
+    if (!evidence) {
+      if (body) body.innerHTML = `<div class="empty-state"><strong>证据不存在</strong><span>该引用可能来自已被删除的课次或资料。</span></div>`;
+      return;
+    }
+    if (state.citationIndex.get(id) === undefined) state.citationIndex.set(id, evidence);
+
+    const docType = String(evidence.docType || evidence.type || "来源");
+    const typeLabel = { course: "课程规则", lesson: "课次笔记", slide: "PPT 原页", asr: "ASR 转写", assignment: "作业原文", material: "课程资料" }[docType] || docType;
+    const badgeClass =
+      docType === "asr" ? "badge-amber" : docType === "assignment" ? "badge-rose" : docType === "slide" ? "badge-blue" : "badge-neutral";
+    if (kicker) kicker.textContent = typeLabel;
+    if (title) title.textContent = evidence.title || evidence.label || "引用证据";
+    if (body) {
+      const metaRows = [];
+      if (evidence.courseName) metaRows.push(["课程", evidence.courseName]);
+      if (evidence.lessonTitle) metaRows.push(["课次", evidence.lessonTitle]);
+      if (evidence.page !== undefined && evidence.page !== null && evidence.page !== "") metaRows.push(["PPT 页码", `P.${evidence.page}`]);
+      if (evidence.timestampSec !== undefined && evidence.timestampSec !== null && evidence.timestampSec !== "") {
+        metaRows.push(["回放时间", fmtDuration(evidence.timestampSec)]);
+      }
+      if (evidence.replayUrl) metaRows.push(["回放地址", "可直达智云回放"]);
+      body.innerHTML = `
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <span class="badge ${badgeClass}">${esc(typeLabel)}</span>
+          ${evidence.label ? `<span style="font-size:12px;color:var(--ink-muted)">${esc(evidence.label)}</span>` : ""}
+        </div>
+        ${
+          metaRows.length
+            ? `<dl class="drawer-kv">${metaRows
+                .map(([key, value]) => `<dt>${esc(key)}</dt><dd>${esc(value)}</dd>`)
+                .join("")}</dl>`
+            : ""
+        }
+        <div class="evidence-quote-box">${esc(evidence.snippet || evidence.body || evidence.quote || "（该来源没有可展示的正文片段）").replace(/\n/g, "<br/>")}</div>
+        <div style="font-size:12px;color:var(--ink-muted);line-height:1.6">
+          <strong>保真说明：</strong>此片段直接取自本地已同步的原始课件 / ASR 时间轴 / 作业页面，未经模型改写原意。
+        </div>`;
+    }
+    if (footer) {
+      const canJump = Boolean(evidence.courseId && evidence.lessonId);
+      footer.innerHTML = `
+        <button type="button" class="btn btn-secondary btn-sm" data-close-drawer>关闭</button>
+        ${
+          evidence.replayUrl
+            ? `<a class="btn btn-ghost btn-sm" href="${esc(evidence.replayUrl)}" target="_blank" rel="noreferrer noopener">${ICONS.external} 打开智云回放</a>`
+            : ""
+        }
+        ${
+          canJump
+            ? `<button type="button" class="btn btn-primary btn-sm" data-jump-evidence="${esc(evidence.courseId)}|${esc(evidence.lessonId)}|${esc(
+                evidence.page || ""
+              )}">前往对齐工作台 ${ICONS.arrowRight}</button>`
+            : ""
+        }`;
+    }
+  };
+
+  const closeEvidence = () => {
+    const drawer = document.getElementById("evidence-drawer");
+    const backdrop = document.getElementById("evidence-drawer-backdrop");
+    if (drawer) drawer.hidden = true;
+    if (backdrop) backdrop.hidden = true;
+  };
+
+  /* ========================================================================
+     Theme
+     ======================================================================== */
+  const applyTheme = (theme, persist = true) => {
+    const next = ["light", "eyecare", "dark"].includes(theme) ? theme : "light";
+    state.theme = next;
+    document.documentElement.setAttribute("data-theme", next);
+    if (persist) {
+      try {
+        localStorage.setItem("zju_copilot_theme", next);
+      } catch (_) {
+        /* ignore */
+      }
+    }
+    document.querySelectorAll(".theme-btn").forEach((btn) => {
+      btn.classList.toggle("is-active", btn.dataset.themeValue === next);
+    });
+  };
+
+  /* ========================================================================
+     Bootstrap & data loading
+     ======================================================================== */
+  const applyBootstrap = (boot) => {
+    if (!boot) return;
+    state.settings = boot.settings || {};
+    state.vault = boot.vault || {};
+    state.models = asArray(boot.models);
+    state.bindings = boot.bindings || {};
+    state.parsers = asArray(boot.parsers);
+    state.syncLogs = asArray(boot.syncLogs);
+    state.indexStats = boot.indexStats || {};
+    state.counts = boot.counts || {};
+    if (boot.syncProgress && typeof boot.syncProgress === "object") {
+      state.syncProgress = { ...state.syncProgress, ...boot.syncProgress };
+      state.syncRunning = Boolean(boot.syncProgress.running);
+    }
+    if (!state.noteStyleInit) {
+      state.noteStyle = ["detailed", "exam", "outline"].includes(state.settings.defaultNoteStyle)
+        ? state.settings.defaultNoteStyle
+        : "detailed";
+      state.noteStyleInit = true;
+    }
+    if (state.onboarding.identityType === "yjsy" && state.settings.identityType === "zdbk") {
+      state.onboarding.identityType = "zdbk";
+    }
+    state.booted = true;
+    state.bootError = "";
+  };
+
+  const loadBootstrap = async () => {
+    const boot = await api("/api/bootstrap");
+    applyBootstrap(boot);
+    return boot;
+  };
+
+  const refreshCourses = async () => {
+    const previousCourses = state.courses;
+    const wasAllSelected =
+      previousCourses.length > 0 && state.copilot.courseIds.size === previousCourses.length;
+    const data = await api("/api/courses");
+    state.courses = asArray(data.courses);
+    const ids = new Set(state.courses.map((course) => course.id));
+    for (const id of [...state.details.keys()]) {
+      if (!ids.has(id)) state.details.delete(id);
+    }
+    if (state.activeCourseId && !ids.has(state.activeCourseId)) {
+      state.activeCourseId = "";
+      state.activeLessonId = "";
+    }
+    for (const id of [...state.copilot.courseIds]) {
+      if (!ids.has(id)) state.copilot.courseIds.delete(id);
+    }
+    if (!state.copilot.loaded || wasAllSelected || state.copilot.courseIds.size === 0) {
+      for (const course of state.courses) state.copilot.courseIds.add(course.id);
+    }
+    return state.courses;
+  };
+
+  const loadCourseDetail = async (courseId, options = {}) => {
+    if (!courseId) return null;
+    if (!options.force && state.details.has(courseId)) return state.details.get(courseId);
+    const data = await api(`/api/courses/${encodeURIComponent(courseId)}`);
+    const detail = {
+      courseId,
+      course: data.course || courseById(courseId) || { id: courseId, name: "" },
+      lessons: asArray(data.lessons),
+      assignments: asArray(data.assignments),
+      materials: asArray(data.materials)
+    };
+    state.details.set(courseId, detail);
+    return detail;
+  };
+
+  const loadAllCourseDetails = async (options = {}) => {
+    const ids = state.courses.map((course) => course.id).filter(Boolean);
+    if (!ids.length) return;
+    state.detailsLoading = true;
+    const queue = [...ids];
+    const workers = [];
+    const worker = async () => {
+      while (queue.length) {
+        const id = queue.shift();
+        try {
+          await loadCourseDetail(id, options);
+        } catch (err) {
+          /* a single failing course must not break the whole dashboard */
+        }
+      }
+    };
+    for (let i = 0; i < Math.min(4, ids.length); i += 1) workers.push(worker());
+    await Promise.all(workers);
+    state.detailsLoading = false;
+  };
+
+  const refreshAssignments = async () => {
+    const data = await api("/api/assignments");
+    state.assignments = asArray(data.assignments);
+    return state.assignments;
+  };
+
+  const refreshAll = async (options = {}) => {
+    const boot = await loadBootstrap();
+    await refreshCourses();
+    if (options.details !== false) {
+      state.details.clear();
+      await loadAllCourseDetails();
+    }
+    await refreshAssignments();
+    renderAll();
+    return boot;
+  };
+
+  const ensureCourse = async (courseId) => {
+    if (state.details.has(courseId)) return state.details.get(courseId);
+    return loadCourseDetail(courseId);
+  };
+
+  /* ========================================================================
+     Homework rendering helpers
+     ======================================================================== */
+  const hwGroupKey = (tone) => {
+    if (tone === "overdue") return "overdue";
+    if (tone === "urgent") return "urgent";
+    if (tone === "soon") return "week";
+    return "later";
+  };
+
+  const renderHwItem = (assignment) => {
+    const info = deadlineOf(assignment);
+    const completed = Boolean(pick(assignment, "completed", "done"));
+    const expanded = state.expandedHw.has(assignment.id);
+    const course = courseById(pick(assignment, "courseId", "course_id"));
+    const courseName = (course && course.name) || pick(assignment, "courseName", "course_name") || "未关联课程";
+    const source = String(pick(assignment, "source") || "manual");
+    const description = String(pick(assignment, "description") || "");
+    const evidence = String(pick(assignment, "evidence") || "");
+    const submitMethod = String(pick(assignment, "submitMethod", "submit_method") || "");
+    const sourceRef = String(pick(assignment, "sourceRef", "source_ref") || "");
+    const confidence = String(pick(assignment, "confidence") || "");
+    const attachments = asArray(pick(assignment, "attachments"));
+
+    return `
+      <div class="hw-item ${completed ? "is-done" : ""}">
+        <div class="hw-row">
+          <button type="button" class="hw-checkbox ${completed ? "is-checked" : ""}" data-toggle-hw="${esc(assignment.id)}" aria-label="切换完成状态">
+            ${completed ? ICONS.check : ""}
+          </button>
+          <div class="hw-main">
+            <div class="hw-title-line">
+              <span class="hw-title">${esc(pick(assignment, "title") || "未命名作业")}</span>
+              <span class="badge ${toneBadge(info.tone)}">${esc(info.label)}</span>
+            </div>
+            <div class="hw-meta">
+              <span style="font-weight:600;color:var(--ink-primary)">${esc(courseName)}</span>
+              <span>·</span>
+              <span class="citation-pill ${source === "asr" ? "is-asr" : source === "courses" ? "is-courses" : ""}">${esc(sourceLabel(source))}</span>
+              ${sourceRef ? `<span class="mono" style="font-size:11.5px;color:var(--ink-muted)">${esc(sourceRef)}</span>` : ""}
+              <button type="button" class="hw-expand-btn" data-expand-hw="${esc(assignment.id)}">
+                ${expanded ? "收起原文" : "展开要求"}
+              </button>
+            </div>
+            ${
+              expanded
+                ? `<div class="hw-detail">
+                    ${
+                      description
+                        ? `<div style="font-weight:600;color:var(--ink-primary);font-size:12px">作业要求原文</div>
+                           <div class="hw-verbatim">${esc(description).replace(/\n/g, "<br/>")}</div>`
+                        : `<div class="empty-state-inline">该作业没有记录更多文字要求。</div>`
+                    }
+                    ${
+                      evidence && evidence !== description
+                        ? `<div style="font-weight:600;color:var(--ink-primary);font-size:12px">来源依据</div>
+                           <div class="hw-submit-note">${esc(evidence).replace(/\n/g, "<br/>")}</div>`
+                        : ""
+                    }
+                    <div class="hw-submit-note">
+                      ${submitMethod ? `提交方式：${esc(submitMethod)}` : "提交方式未记录。"}
+                      ${confidence ? ` · 来源置信度：${esc({ high: "高", medium: "中", low: "低" }[confidence] || confidence)}` : ""}
+                    </div>
+                    ${
+                      attachments.length
+                        ? `<div style="display:flex;gap:8px;flex-wrap:wrap">${attachments
+                            .map((file) =>
+                              file && file.id
+                                ? `<a class="btn btn-secondary btn-xs" href="/api/materials/${esc(file.id)}/download" download>${ICONS.download} ${esc(file.name || "附件")}</a>`
+                                : ""
+                            )
+                            .join("")}</div>`
+                        : ""
+                    }
+                    <div style="display:flex;gap:8px;flex-wrap:wrap">
+                      <button type="button" class="btn btn-ghost btn-xs" data-open-course="${esc(pick(assignment, "courseId", "course_id") || "")}">前往所属课程 ${ICONS.arrowRight}</button>
+                      <button type="button" class="btn btn-ghost btn-xs danger-text" data-delete-hw="${esc(assignment.id)}">删除作业</button>
+                    </div>
+                  </div>`
+                : ""
+            }
+          </div>
+        </div>
+      </div>`;
+  };
+
+  /* ========================================================================
+     View 1: Dashboard
+     ======================================================================== */
+  const nextLesson = () => {
+    const rows = allLessons().filter(({ lesson }) => lesson.date);
+    const today = todayIso();
+    const upcoming = rows
+      .filter(({ lesson }) => String(lesson.date).slice(0, 10) >= today)
+      .sort((a, b) => `${a.lesson.date} ${pick(a.lesson, "startTime", "start_time") || ""}`.localeCompare(`${b.lesson.date} ${pick(b.lesson, "startTime", "start_time") || ""}`));
+    if (upcoming.length) return { ...upcoming[0], upcoming: true };
+    const past = rows
+      .filter(({ lesson }) => String(lesson.date).slice(0, 10) < today)
+      .sort((a, b) => String(b.lesson.date).localeCompare(String(a.lesson.date)));
+    return past.length ? { ...past[0], upcoming: false } : null;
+  };
+
+  const renderDashboard = () => {
+    const pending = pendingAssignments();
+    const lessonsTotal = allLessons().length;
+    const alignedTotal = allLessons().filter(({ lesson }) => pick(lesson, "noteStatus", "note_status") === "ready").length;
+    const materialsTotal = [...state.details.values()].reduce((sum, detail) => sum + asArray(detail.materials).length, 0);
+    const next = nextLesson();
+
+    const filters = [
+      { id: "all-todo", label: "全部待办" },
+      { id: "courses", label: "学在浙大" },
+      { id: "asr", label: "课堂口头提取" },
+      { id: "manual", label: "手动添加" },
+      { id: "done", label: "已完成" }
+    ];
+
+    const filtered = state.assignments.filter((assignment) => {
+      const completed = Boolean(pick(assignment, "completed", "done"));
+      const source = String(pick(assignment, "source") || "manual");
+      if (state.hwFilter === "done") return completed;
+      if (completed) return false;
+      if (state.hwFilter === "courses") return source === "courses";
+      if (state.hwFilter === "asr") return source === "asr";
+      if (state.hwFilter === "manual") return source === "manual" || source === "local";
+      return true;
+    });
+
+    const groups =
+      state.hwFilter === "done"
+        ? [{ key: "done", label: "已完成作业", badge: "badge-emerald", items: filtered }]
+        : [
+            { key: "overdue", label: "已逾期", badge: "badge-rose", items: [] },
+            { key: "urgent", label: "今天 / 24 小时内", badge: "badge-rose", items: [] },
+            { key: "week", label: "本周截止", badge: "badge-amber", items: [] },
+            { key: "later", label: "后续安排 / 未注明", badge: "badge-neutral", items: [] }
+          ];
+    if (state.hwFilter !== "done") {
+      for (const assignment of filtered) {
+        const key = hwGroupKey(deadlineOf(assignment).tone);
+        const group = groups.find((item) => item.key === key) || groups[groups.length - 1];
+        group.items.push(assignment);
+      }
+    }
+    const visibleGroups = groups.filter((group) => group.items.length > 0);
+
+    const feed = allLessons().slice(0, 3);
+    const now = new Date();
+    const todayLabel = `${["日", "一", "二", "三", "四", "五", "六"][now.getDay()]} · ${fmtDate(todayIso())}`;
+
+    return `
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">今日与本周学习总览</h1>
+          <p class="page-subtitle">${esc(todayLabel)} · 本机知识库已同步 ${state.courses.length} 门课程 / ${lessonsTotal} 个课次${
+            state.indexStats && (state.indexStats.documents || state.indexStats.chunks)
+              ? ` · 索引 ${esc(String(state.indexStats.documents || state.indexStats.chunks))} 条文档`
+              : ""
+          }</p>
+        </div>
+        <div class="toolbar-group">
+          <button type="button" class="btn btn-secondary btn-sm" data-nav="copilot">${ICONS.sparkles} 问 AI 复习私教</button>
+          ${
+            feed.length
+              ? `<button type="button" class="btn btn-soft btn-sm" data-open-studio="${esc(feed[0].course ? feed[0].course.id : "")}|${esc(feed[0].lesson.id)}">${ICONS.book} 打开最新课次</button>`
+              : ""
+          }
+        </div>
+      </div>
+
+      <section class="hero-grid">
+        <div class="card focus-card">
+          <div class="focus-kicker"><span class="sync-dot"></span> ${next && next.upcoming ? "下一节课" : next ? "最近一次课" : "尚未同步课表"}</div>
+          ${
+            next
+              ? `<h2 class="focus-title">${esc((next.course && next.course.name) || "")} · 第 ${esc(pick(next.lesson, "indexNum", "index_num") || "")} 讲 ${esc(next.lesson.title || "")}</h2>
+                 <div class="focus-meta-row">
+                   <span class="focus-meta-item">${ICONS.clock} ${esc(fmtDate(next.lesson.date))} ${
+                     pick(next.lesson, "startTime", "start_time") ? `${esc(pick(next.lesson, "startTime", "start_time"))}–${esc(pick(next.lesson, "endTime", "end_time") || "")}` : ""
+                   }</span>
+                   <span class="focus-meta-item">${ICONS.pin} ${esc(pick(next.lesson, "location") || (next.course && next.course.location) || "地点未记录")}</span>
+                   <span class="focus-meta-item">${ICONS.user} ${esc(pick(next.lesson, "lecturer") || (next.course && next.course.teacher) || "教师未记录")}</span>
+                 </div>
+                 <div class="focus-recap">
+                   <strong>${next.upcoming ? "课前准备：" : "本讲摘要："}</strong>${
+                     esc(pick(next.lesson, "summary") || "该课次尚未生成对齐笔记，可进入工作台手动生成或补充本地课件。")
+                   }
+                 </div>
+                 <div class="focus-actions">
+                   <button type="button" class="btn btn-primary btn-sm" data-open-studio="${esc(next.course ? next.course.id : "")}|${esc(next.lesson.id)}">
+                     ${ICONS.book} 进入 PPT × ASR 工作台
+                   </button>
+                   ${pick(next.lesson, "replayUrl", "replay_url") ? `<a class="btn btn-secondary btn-sm" href="${esc(pick(next.lesson, "replayUrl", "replay_url"))}" target="_blank" rel="noreferrer noopener">${ICONS.external} 智云回放</a>` : ""}
+                   <button type="button" class="btn btn-ghost btn-sm" data-open-course="${esc(next.course ? next.course.id : "")}">课程详情</button>
+                 </div>`
+              : `<div class="empty-state">
+                   <span class="empty-icon">${ICONS.calendar}</span>
+                   <strong>还没有课程与课次</strong>
+                   <span>先在「同步与设置」中连接浙大账号并执行一次同步，或加载虚构示例体验界面。</span>
+                   <div class="toolbar-group" style="justify-content:center">
+                     <button type="button" class="btn btn-primary btn-sm" data-nav="settings">前往同步设置</button>
+                     <button type="button" class="btn btn-secondary btn-sm" data-demo-seed>加载虚构示例体验</button>
+                   </div>
+                 </div>`
+          }
+        </div>
+
+        <div class="stats-stack">
+          <div class="card stat-card">
+            <div class="stat-label">待交作业</div>
+            <div class="stat-value" style="color:${pending.length ? "var(--rose)" : "var(--emerald)"}">${pending.length}</div>
+            <div class="stat-foot">含 ${pending.filter((a) => pick(a, "source") === "asr").length} 项课堂口头提取</div>
+          </div>
+          <div class="card stat-card">
+            <div class="stat-label">已对齐讲次</div>
+            <div class="stat-value" style="color:var(--accent)">${alignedTotal}</div>
+            <div class="stat-foot">PPT + ASR 逐页对齐完成</div>
+          </div>
+          <div class="card stat-card">
+            <div class="stat-label">课程资料 / 课件</div>
+            <div class="stat-value">${materialsTotal}</div>
+            <div class="stat-foot">本地 SQLite 原文可检索</div>
+          </div>
+        </div>
+      </section>
+
+      <section class="dashboard-split">
+        <div class="card radar-card">
+          <div class="section-header">
+            <h3 class="section-title">作业与 DDL 雷达 <span class="badge badge-neutral">${pending.length} 项待办</span></h3>
+            <div class="pill-tabs" role="tablist">
+              ${filters
+                .map(
+                  (tab) =>
+                    `<button type="button" class="pill-tab ${state.hwFilter === tab.id ? "is-active" : ""}" data-hw-filter="${tab.id}">${tab.label}</button>`
+                )
+                .join("")}
+            </div>
+          </div>
+          ${
+            visibleGroups.length === 0
+              ? `<div class="empty-state">
+                  <span class="empty-icon">${ICONS.check}</span>
+                  <strong>${state.hwFilter === "done" ? "还没有已完成的作业" : "当前筛选下没有待办"}</strong>
+                  <span>作业会从学在浙大与课堂口头要求中自动汇总，也可以手动添加。</span>
+                  <button type="button" class="btn btn-primary btn-sm" data-add-hw>+ 添加作业</button>
+                </div>`
+              : visibleGroups
+                  .map(
+                    (group) => `
+                <div class="hw-group">
+                  <div class="hw-group-label">
+                    <span class="badge ${group.badge}">${group.label}</span>
+                    <span>${group.items.length} 项</span>
+                  </div>
+                  <div class="hw-list">${group.items.map(renderHwItem).join("")}</div>
+                </div>`
+                  )
+                  .join("")
+          }
+          ${
+            visibleGroups.length
+              ? `<div style="padding-top:10px">
+                  <button type="button" class="btn btn-secondary btn-sm" data-add-hw>+ 添加作业</button>
+                </div>`
+              : ""
+          }
+        </div>
+
+        <div>
+          <div class="section-header">
+            <h3 class="section-title">${ICONS.sparkles} 最新课次与对齐状态</h3>
+            <button type="button" class="btn btn-ghost btn-xs" data-nav="courses">全部课程 ${ICONS.arrowRight}</button>
+          </div>
+          <div class="feed-stack">
+            ${
+              feed.length === 0
+                ? `<div class="card empty-state">
+                    <span class="empty-icon">${ICONS.book}</span>
+                    <strong>暂无课次</strong>
+                    <span>同步课表后会按课次生成 PPT × ASR 对齐笔记。</span>
+                  </div>`
+                : feed
+                    .map(({ course, lesson }) => {
+                      const notes = pick(lesson, "notes") || {};
+                      const summary = pick(lesson, "summary") || asText(pick(notes, "summary")) || "尚未生成对齐笔记";
+                      const status = pick(lesson, "noteStatus", "note_status") || "none";
+                      return `
+                      <article class="card card-interactive feed-card" data-open-studio="${esc(course ? course.id : "")}|${esc(lesson.id)}">
+                        <div class="feed-top">
+                          <span class="feed-course-tag">
+                            <span class="shortcut-dot" style="background:${esc((course && course.color) || "#1D5BBF")}"></span>
+                            ${esc((course && course.name) || "")}${course && course.teacher ? ` · ${esc(course.teacher)}` : ""}
+                          </span>
+                          <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap">
+                            ${
+                              status === "ready"
+                                ? '<span class="badge badge-emerald">已对齐</span>'
+                                : status === "failed"
+                                ? '<span class="badge badge-rose">生成失败</span>'
+                                : '<span class="badge badge-neutral">待生成</span>'
+                            }
+                            <span style="font-size:11.5px;color:var(--ink-muted)">${esc(fmtDate(lesson.date))}</span>
+                          </div>
+                        </div>
+                        <h4 class="feed-title">第 ${esc(pick(lesson, "indexNum", "index_num") || "")} 讲 · ${esc(lesson.title || "未命名课次")}</h4>
+                        <p class="feed-summary">${esc(summary.length > 96 ? `${summary.slice(0, 96)}…` : summary)}</p>
+                        <div class="feed-pipeline">
+                          <span class="badge badge-neutral">${asArray(pick(lesson, "slides")).length} 页对齐片段</span>
+                          <span class="badge badge-neutral">${asArray(pick(lesson, "asr")).length} 段 ASR</span>
+                          ${
+                            course && course.semester ? `<span class="badge badge-blue">${esc(course.semester)}</span>` : ""
+                          }
+                        </div>
+                        <div class="feed-footer">
+                          <span>进入 PPT × ASR 对齐笔记工作台</span>
+                          <span>${ICONS.arrowRight}</span>
+                        </div>
+                      </article>`;
+                    })
+                    .join("")
+            }
+          </div>
+        </div>
+      </section>`;
+  };
+
+  /* ========================================================================
+     View 2: Schedule
+     ======================================================================== */
+  const buildWeekEvents = () => {
+    const start = weekStart(state.weekOffset);
+    const days = Array.from({ length: 7 }, (_, index) => addDays(start, index));
+    const dayIsos = days.map(isoOf);
+    const cells = new Map();
+    const pushCell = (dayIdx, period, event) => {
+      const key = `${dayIdx}|${period}`;
+      if (!cells.has(key)) cells.set(key, []);
+      cells.get(key).push(event);
+    };
+
+    for (const detail of state.details.values()) {
+      const course = detail.course;
+      if (!course) continue;
+      const schedule = asArray(pick(course, "schedule"));
+      const weekLessons = asArray(detail.lessons).filter((lesson) => dayIsos.includes(String(lesson.date || "").slice(0, 10)));
+      for (const slot of schedule) {
+        const dayOfWeek = Number(pick(slot, "dayOfWeek", "day_of_week"));
+        const startPeriod = Number(pick(slot, "startPeriod", "start_period")) || periodAt(pick(slot, "startTime", "start_time")) || 1;
+        const endPeriod = Number(pick(slot, "endPeriod", "end_period")) || startPeriod;
+        if (!dayOfWeek || dayOfWeek < 1 || dayOfWeek > 7) continue;
+        const dayIdx = dayOfWeek - 1;
+        const overlapping = weekLessons.some((lesson) => weekdayIndex(parseIsoDate(lesson.date) || new Date()) === dayIdx);
+        if (overlapping) continue;
+        pushCell(dayIdx, startPeriod, {
+          kind: "slot",
+          courseId: course.id,
+          title: course.name,
+          room: pick(slot, "room") || course.location || "",
+          teacher: course.teacher || "",
+          time: `${pick(slot, "startTime", "start_time") || PERIODS[clamp(startPeriod - 1, 0, 13)].start}–${
+            pick(slot, "endTime", "end_time") || PERIODS[clamp(endPeriod - 1, 0, 13)].end
+          }`,
+          span: Math.max(1, endPeriod - startPeriod + 1)
+        });
+      }
+      for (const lesson of weekLessons) {
+        const date = parseIsoDate(lesson.date);
+        if (!date) continue;
+        const dayIdx = weekdayIndex(date);
+        const time = pick(lesson, "startTime", "start_time");
+        const period = periodAt(time) || 1;
+        pushCell(dayIdx, period, {
+          kind: "lesson",
+          courseId: course.id,
+          lessonId: lesson.id,
+          title: `${course.name} · 第 ${pick(lesson, "indexNum", "index_num") || ""} 讲`,
+          room: pick(lesson, "location") || course.location || "",
+          teacher: pick(lesson, "lecturer") || course.teacher || "",
+          time: time ? `${time}${pick(lesson, "endTime", "end_time") ? `–${pick(lesson, "endTime", "end_time")}` : ""}` : "",
+          span: 2
+        });
+      }
+    }
+    return { start, days, cells };
+  };
+
+  const renderSchedule = () => {
+    const { start, days, cells } = buildWeekEvents();
+    const monthLabel = `${start.getFullYear()}-${pad2(start.getMonth() + 1)}-${pad2(start.getDate())} ~ ${(() => {
+      const end = addDays(start, 6);
+      return `${pad2(end.getMonth() + 1)}-${pad2(end.getDate())}`;
+    })()}`;
+    const dayNames = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+    const today = todayIso();
+
+    const grid = `
+      <div class="timetable-wrap">
+        <table class="timetable">
+          <thead>
+            <tr>
+              <th>节次 / 时间</th>
+              ${days
+                .map(
+                  (day, index) =>
+                    `<th class="${isoOf(day) === today ? "is-today" : ""}">${dayNames[index]}<div style="font-size:11px;font-weight:500;opacity:0.8">${pad2(
+                      day.getMonth() + 1
+                    )}-${pad2(day.getDate())}${isoOf(day) === today ? " · 今天" : ""}</div></th>`
+                )
+                .join("")}
+            </tr>
+          </thead>
+          <tbody>
+            ${PERIODS.map((period) => {
+              const rowEvents = [];
+              for (let dayIdx = 0; dayIdx < 7; dayIdx += 1) {
+                const list = cells.get(`${dayIdx}|${period.n}`) || [];
+                rowEvents.push({ dayIdx, list });
+              }
+              return `
+              <tr>
+                <td class="slot-label-cell">
+                  <div class="slot-name">第 ${period.n} 节</div>
+                  <div class="slot-time mono">${period.start}–${period.end}</div>
+                </td>
+                ${rowEvents
+                  .map(
+                    ({ list }) => `
+                  <td>
+                    ${
+                      list.length
+                        ? list
+                            .map((event) =>
+                              event.kind === "lesson"
+                                ? `<button type="button" class="schedule-block" data-open-studio="${esc(event.courseId)}|${esc(event.lessonId)}" title="打开该课次的对齐笔记">
+                                    <span class="schedule-block-title">${esc(event.title)}</span>
+                                    ${event.room ? `<span class="schedule-block-meta">${esc(event.room)}</span>` : ""}
+                                    ${event.time ? `<span class="schedule-block-time">${esc(event.time)}</span>` : ""}
+                                  </button>`
+                                : `<button type="button" class="schedule-block" data-open-course="${esc(event.courseId)}" title="打开课程详情">
+                                    <span class="schedule-block-title">${esc(event.title)}</span>
+                                    ${event.room ? `<span class="schedule-block-meta">${esc(event.room)}</span>` : ""}
+                                    ${event.time ? `<span class="schedule-block-time">${esc(event.time)}</span>` : ""}
+                                  </button>`
+                            )
+                            .join("")
+                        : ""
+                    }
+                  </td>`
+                  )
+                  .join("")}
+              </tr>`;
+            }).join("")}
+          </tbody>
+        </table>
+      </div>`;
+
+    const upcoming = allLessons()
+      .filter(({ lesson }) => String(lesson.date || "").slice(0, 10) >= today)
+      .sort((a, b) => String(a.lesson.date).localeCompare(String(b.lesson.date)))
+      .slice(0, 8);
+    const agendaItems = upcoming.map(({ course, lesson }) => ({
+      type: "class",
+      date: lesson.date,
+      time: pick(lesson, "startTime", "start_time") || "",
+      title: `${(course && course.name) || ""} · 第 ${pick(lesson, "indexNum", "index_num") || ""} 讲 ${lesson.title || ""}`,
+      sub: [pick(lesson, "location") || (course && course.location), pick(lesson, "lecturer") || (course && course.teacher)].filter(Boolean).join(" · "),
+      action: `data-open-studio="${esc((course && course.id) || "")}|${esc(lesson.id)}"`
+    }));
+    const pending = pendingAssignments().sort((a, b) => {
+      const da = deadlineOf(a);
+      const db = deadlineOf(b);
+      return (da.date ? da.date.getTime() : Infinity) - (db.date ? db.date.getTime() : Infinity) || 0;
+    });
+    for (const assignment of pending) {
+      const info = deadlineOf(assignment);
+      const course = courseById(pick(assignment, "courseId", "course_id"));
+      agendaItems.push({
+        type: "ddl",
+        date: info.dueDate || "",
+        time: info.dueTime || "",
+        title: `${(course && course.name) || ""} · ${pick(assignment, "title") || "作业"}`,
+        sub: `${sourceLabel(String(pick(assignment, "source") || "manual"))} · ${info.label}`,
+        action: `data-goto-hw="${esc(assignment.id)}"`
+      });
+    }
+    agendaItems.sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`));
+
+    const agenda = `
+      <div class="agenda-list">
+        ${
+          agendaItems.length
+            ? agendaItems
+                .map(
+                  (item) => `
+          <div class="card agenda-day-card">
+            <div class="agenda-day-head">
+              <span class="agenda-day-title">${esc(fmtDate(item.date) || "日期未记录")}</span>
+              <span class="badge ${item.type === "ddl" ? "badge-rose" : "badge-blue"}">${item.type === "ddl" ? "DDL" : "课程"}</span>
+            </div>
+            <div class="agenda-items">
+              <div class="agenda-row" ${item.action}>
+                <span class="agenda-time mono">${esc(item.time || "—")}</span>
+                <span class="badge ${item.type === "ddl" ? "badge-rose" : "badge-blue"}">${item.type === "ddl" ? "DDL" : "课程"}</span>
+                <div class="agenda-info">
+                  <div class="agenda-title">${esc(item.title)}</div>
+                  <div class="agenda-sub">${esc(item.sub)}</div>
+                </div>
+                <span style="color:var(--ink-muted)">${ICONS.arrowRight}</span>
+              </div>
+            </div>
+          </div>`
+                )
+                .join("")
+            : `<div class="card empty-state">
+                <span class="empty-icon">${ICONS.calendar}</span>
+                <strong>近期没有课程或作业</strong>
+                <span>同步课表与作业后，会在这里按日期列出接下来的安排。</span>
+              </div>`
+        }
+      </div>`;
+
+    return `
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">课表与日程</h1>
+          <p class="page-subtitle">课表来自 ${
+            state.settings.identityType === "zdbk" ? "本科教务系统 (zdbk)" : "研究生教务系统 (yjsy)"
+          }，作业截止时间来自学在浙大与课堂口头要求</p>
+        </div>
+        <div class="toolbar-group">
+          <button type="button" class="btn btn-secondary btn-sm" data-refresh-schedule>${ICONS.refresh} 刷新教务课表</button>
+          <button type="button" class="btn btn-primary btn-sm" data-export-ics>${ICONS.download} 导出 .ics 日历</button>
+        </div>
+      </div>
+
+      <div class="schedule-toolbar">
+        <div class="pill-tabs">
+          <button type="button" class="pill-tab ${state.scheduleMode === "week" ? "is-active" : ""}" data-schedule-mode="week">周视图</button>
+          <button type="button" class="pill-tab ${state.scheduleMode === "agenda" ? "is-active" : ""}" data-schedule-mode="agenda">列表议程</button>
+        </div>
+        <div class="toolbar-group">
+          <div class="week-nav">
+            <button type="button" class="icon-btn" data-week-shift="-1" aria-label="上一周">${ICONS.arrowLeft}</button>
+            <span>${esc(monthLabel)}</span>
+            <button type="button" class="icon-btn" data-week-shift="1" aria-label="下一周">${ICONS.arrowRight}</button>
+          </div>
+          <button type="button" class="btn btn-ghost btn-xs" data-week-shift="0">回到本周</button>
+        </div>
+      </div>
+
+      ${state.scheduleMode === "week" ? grid : agenda}`;
+  };
+
+  /* ========================================================================
+     View 3A: Course list
+     ======================================================================== */
+  const renderCourses = () => {
+    const query = state.courseSearch.trim().toLowerCase();
+    const semesters = [...new Set(state.courses.map((course) => course.semester).filter(Boolean))];
+    const list = state.courses.filter((course) => {
+      if (state.courseSemester !== "all" && course.semester !== state.courseSemester) return false;
+      if (!query) return true;
+      return [course.name, course.teacher, course.code, course.location, course.semester]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase()
+        .includes(query);
+    });
+
+    return `
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">我的课程</h1>
+          <p class="page-subtitle">每门课汇集智云课件 / ASR 转写、学在浙大作业与本地补充资料</p>
+        </div>
+        <div class="toolbar-group">
+          <button type="button" class="btn btn-secondary btn-sm" data-open-upload>${ICONS.upload} 上传本地课件 / ASR</button>
+          <button type="button" class="btn btn-primary btn-sm" data-add-course>+ 新建课程</button>
+        </div>
+      </div>
+
+      <div class="filter-bar">
+        <div class="pill-tabs">
+          <button type="button" class="pill-tab ${state.courseSemester === "all" ? "is-active" : ""}" data-course-sem="all">全部学期</button>
+          ${semesters
+            .map(
+              (semester) =>
+                `<button type="button" class="pill-tab ${state.courseSemester === semester ? "is-active" : ""}" data-course-sem="${esc(semester)}">${esc(semester)}</button>`
+            )
+            .join("")}
+        </div>
+        <div class="search-box">
+          ${ICONS.search}
+          <input type="text" class="input" id="course-search-input" placeholder="搜索课程名、教师或教室…" value="${esc(state.courseSearch)}" />
+        </div>
+      </div>
+
+      <div class="courses-grid">
+        ${
+          list.length === 0
+            ? `<div class="card empty-state" style="grid-column:1/-1">
+                <span class="empty-icon">${ICONS.book}</span>
+                <strong>${state.courses.length ? "没有匹配的课程" : "还没有课程"}</strong>
+                <span>${state.courses.length ? "换一个关键词或学期试试。" : "连接浙大账号同步课表，或新建一门课程 / 加载虚构示例。"}</span>
+                <div class="toolbar-group" style="justify-content:center">
+                  <button type="button" class="btn btn-primary btn-sm" data-add-course>+ 新建课程</button>
+                  <button type="button" class="btn btn-secondary btn-sm" data-demo-seed>加载虚构示例体验</button>
+                </div>
+              </div>`
+            : list
+                .map((course) => {
+                  const detail = state.details.get(course.id);
+                  const lessons = asArray(detail && detail.lessons);
+                  const todo = state.assignments.filter(
+                    (assignment) => pick(assignment, "courseId", "course_id") === course.id && !pick(assignment, "completed", "done")
+                  ).length;
+                  const materials = asArray(detail && detail.materials);
+                  const latest = defaultLessonFor(detail) || lessons.find((lesson) => lesson.date) || null;
+                  return `
+                  <article class="card card-interactive course-card" data-open-course="${esc(course.id)}">
+                    <div class="course-card-accent" style="background:${esc(course.color || "#1D5BBF")}"></div>
+                    <div class="course-card-head">
+                      <div>
+                        <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px;flex-wrap:wrap">
+                          ${course.code ? `<span class="badge badge-neutral mono">${esc(course.code)}</span>` : ""}
+                          ${course.semester ? `<span class="badge badge-blue">${esc(course.semester)}</span>` : ""}
+                          ${pick(course, "isDemo", "is_demo") ? '<span class="badge badge-violet">示例</span>' : ""}
+                        </div>
+                        <h3 class="course-card-title">${esc(course.name)}</h3>
+                        <div class="course-card-meta">${esc(
+                          [course.teacher, pick(course, "scheduleText", "schedule_text") || (asArray(course.schedule).length ? "" : ""), course.location]
+                            .filter(Boolean)
+                            .join(" · ") || "教师 / 地点待同步"
+                        )}</div>
+                      </div>
+                    </div>
+
+                    <div class="course-metrics">
+                      <div class="course-metric">
+                        <div class="course-metric-num">${lessons.length}</div>
+                        <div class="course-metric-label">课次</div>
+                      </div>
+                      <div class="course-metric">
+                        <div class="course-metric-num" style="color:${todo > 0 ? "var(--rose)" : "var(--emerald)"}">${todo}</div>
+                        <div class="course-metric-label">待交作业</div>
+                      </div>
+                      <div class="course-metric">
+                        <div class="course-metric-num">${materials.length}</div>
+                        <div class="course-metric-label">课程资料</div>
+                      </div>
+                    </div>
+
+                    <div class="course-card-foot">
+                      <span>${pick(course, "lastSyncedAt", "last_synced_at") ? `同步：${esc(relativeTime(pick(course, "lastSyncedAt", "last_synced_at")))}` : "尚未同步"}</span>
+                      ${
+                        latest
+                          ? `<button type="button" class="btn btn-soft btn-xs" data-open-studio="${esc(course.id)}|${esc(latest.id)}">直达最新笔记 ${ICONS.arrowRight}</button>`
+                          : `<span class="badge badge-neutral">暂无课次</span>`
+                      }
+                    </div>
+                  </article>`;
+                })
+                .join("")
+        }
+      </div>`;
+  };
+
+  /* ========================================================================
+     View 3B: Course detail
+     ======================================================================== */
+  const renderCourseDetail = () => {
+    const detail = state.details.get(state.activeCourseId);
+    const course = (detail && detail.course) || courseById(state.activeCourseId);
+    if (!course) {
+      return `<div class="card empty-state"><strong>课程不存在或已被删除</strong><button type="button" class="btn btn-secondary btn-sm" data-nav="courses">返回课程列表</button></div>`;
+    }
+    const lessons = asArray(detail && detail.lessons);
+    const detailAssignments = asArray(detail && detail.assignments);
+    const liveAssignments = state.assignments.filter(
+      (assignment) => pick(assignment, "courseId", "course_id") === course.id
+    );
+    const courseAssignments = liveAssignments.length ? liveAssignments : detailAssignments;
+    const materials = asArray(detail && detail.materials);
+    const rulesRaw = pick(course, "rules");
+    let rules = rulesRaw && typeof rulesRaw === "object" ? rulesRaw : {};
+    if (typeof rulesRaw === "string" && rulesRaw.trim()) {
+      try {
+        rules = JSON.parse(rulesRaw);
+      } catch (_) {
+        rules = { notes: rulesRaw };
+      }
+    }
+    const links = asArray(pick(rules, "links"));
+    const ruleEntries = [
+      { key: "attendance", title: "考勤与课堂要求" },
+      { key: "assessment", title: "考核方式" },
+      { key: "submission", title: "作业提交规则" },
+      { key: "notes", title: "备注与注意事项" }
+    ]
+      .map((entry) => ({ ...entry, body: asText(rules[entry.key]) }))
+      .filter((entry) => entry.body);
+
+    let tabBody = "";
+    if (state.courseTab === "lessons") {
+      tabBody = lessons.length
+        ? `<div class="lesson-list-grid">
+            ${lessons
+              .slice()
+              .sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")))
+              .map((lesson) => {
+                const notes = pick(lesson, "notes") || {};
+                const status = pick(lesson, "noteStatus", "note_status") || "none";
+                const summary = pick(lesson, "summary") || asText(pick(notes, "summary"));
+                return `
+                <article class="card card-interactive lesson-card" data-open-studio="${esc(course.id)}|${esc(lesson.id)}">
+                  <div class="lesson-card-top">
+                    <span class="badge badge-blue">第 ${esc(pick(lesson, "indexNum", "index_num") || "")} 讲</span>
+                    <span style="font-size:12px;color:var(--ink-muted)">${esc(fmtDate(lesson.date))}</span>
+                    ${
+                      status === "ready"
+                        ? '<span class="badge badge-emerald">已对齐</span>'
+                        : status === "failed"
+                        ? '<span class="badge badge-rose">生成失败</span>'
+                        : '<span class="badge badge-neutral">待生成</span>'
+                    }
+                  </div>
+                  <h3 class="lesson-card-title">${esc(lesson.title || "未命名课次")}</h3>
+                  <p class="lesson-card-summary">${esc(
+                    summary ? (summary.length > 110 ? `${summary.slice(0, 110)}…` : summary) : "尚未生成对齐笔记，可进入工作台生成或上传本地课件。"
+                  )}</p>
+                  <div class="feed-pipeline">
+                    <span class="badge badge-neutral">${asArray(pick(lesson, "slides")).length} 页 PPT</span>
+                    <span class="badge badge-neutral">${asArray(pick(lesson, "asr")).length} 段 ASR</span>
+                    ${pick(lesson, "location") ? `<span class="badge badge-neutral">${esc(pick(lesson, "location"))}</span>` : ""}
+                  </div>
+                  <div class="feed-footer">
+                    <span>打开 PPT × ASR 双栏对齐工作台</span>
+                    <span>${ICONS.arrowRight}</span>
+                  </div>
+                </article>`;
+              })
+              .join("")}
+          </div>`
+        : `<div class="card empty-state">
+            <span class="empty-icon">${ICONS.calendar}</span>
+            <strong>该课程还没有课次</strong>
+            <span>课次会在同步教务课表后自动生成；也可以先上传本地课件与 ASR 转写。</span>
+            <button type="button" class="btn btn-primary btn-sm" data-open-upload data-course="${esc(course.id)}">${ICONS.upload} 上传本地课件 / ASR</button>
+          </div>`;
+    } else if (state.courseTab === "assignments") {
+      tabBody = courseAssignments.length
+        ? `<div class="card" style="padding:18px 20px">
+            <div class="hw-list">${courseAssignments
+              .slice()
+              .sort((a, b) => {
+                const da = deadlineOf(a);
+                const db = deadlineOf(b);
+                return (da.date ? da.date.getTime() : Infinity) - (db.date ? db.date.getTime() : Infinity);
+              })
+              .map(renderHwItem)
+              .join("")}</div>
+          </div>`
+        : `<div class="card empty-state">
+            <span class="empty-icon">${ICONS.check}</span>
+            <strong>本课程暂无作业记录</strong>
+            <span>学在浙大的正式作业与课堂口头作业会在同步后汇总到这里。</span>
+            <button type="button" class="btn btn-secondary btn-sm" data-add-hw data-course="${esc(course.id)}">+ 手动添加作业</button>
+          </div>`;
+    } else if (state.courseTab === "materials") {
+      tabBody = materials.length
+        ? `<div class="card" style="overflow:hidden">
+            <div style="overflow-x:auto">
+              <table class="materials-table">
+                <thead>
+                  <tr>
+                    <th>文件名</th>
+                    <th>类型</th>
+                    <th>大小</th>
+                    <th>来源</th>
+                    <th>添加时间</th>
+                    <th style="text-align:right">操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${materials
+                    .map((material) => {
+                      const lesson = lessons.find((item) => item.id === pick(material, "lessonId", "lesson_id"));
+                      return `
+                      <tr>
+                        <td style="font-weight:600;color:var(--ink-primary)">${esc(pick(material, "name") || "未命名文件")}${
+                          lesson ? `<div style="font-size:11.5px;color:var(--ink-muted)">${esc(lesson.title || "")}</div>` : ""
+                        }</td>
+                        <td><span class="badge badge-neutral mono">${esc(String(pick(material, "mimeType", "mime_type") || "file").split("/").pop())}</span></td>
+                        <td class="mono" style="font-size:12px;color:var(--ink-secondary)">${esc(fmtBytes(pick(material, "size")))}</td>
+                        <td><span class="badge ${pick(material, "source") === "zhiyun" ? "badge-blue" : pick(material, "source") === "courses" ? "badge-emerald" : "badge-violet"}">${esc(
+                          { zhiyun: "智云课堂", courses: "学在浙大", local: "本地导入" }[pick(material, "source")] || "本地导入"
+                        )}</span></td>
+                        <td class="mono" style="font-size:12px;color:var(--ink-muted)">${esc(fmtDate(pick(material, "createdAt", "created_at")))}</td>
+                        <td style="text-align:right">
+                          <a class="btn btn-secondary btn-xs" href="/api/materials/${esc(material.id)}/download" download>${ICONS.download} 下载原文件</a>
+                        </td>
+                      </tr>`;
+                    })
+                    .join("")}
+                </tbody>
+              </table>
+            </div>
+          </div>`
+        : `<div class="card empty-state">
+            <span class="empty-icon">${ICONS.folder}</span>
+            <strong>暂无课程资料</strong>
+            <span>智云课件会自动同步到这里，也可以上传本地 PPTX / PDF / ASR 文本。</span>
+            <button type="button" class="btn btn-primary btn-sm" data-open-upload data-course="${esc(course.id)}">${ICONS.upload} 上传本地资料</button>
+          </div>`;
+    } else {
+      tabBody = ruleEntries.length || links.length
+        ? `<div class="rules-grid">
+            ${ruleEntries
+              .map(
+                (entry) => `
+              <div class="card rule-card">
+                <h4 class="rule-card-title">${esc(entry.title)}</h4>
+                <p class="rule-card-body">${esc(entry.body).replace(/\n/g, "<br/>")}</p>
+              </div>`
+              )
+              .join("")}
+            ${
+              links.length
+                ? `<div class="card rule-card">
+                    <h4 class="rule-card-title">课程链接</h4>
+                    <div class="toolbar-group">
+                      ${links
+                        .map((link) => {
+                          const url = typeof link === "string" ? link : pick(link, "url", "href");
+                          const label = typeof link === "string" ? link : pick(link, "label", "title") || url;
+                          if (!url) return "";
+                          return `<a class="btn btn-secondary btn-xs" href="${esc(url)}" target="_blank" rel="noreferrer noopener">${esc(label)} ${ICONS.external}</a>`;
+                        })
+                        .join("")}
+                    </div>
+                  </div>`
+                : ""
+            }
+          </div>`
+        : `<div class="card empty-state">
+            <span class="empty-icon">${ICONS.shield}</span>
+            <strong>尚未记录课程规则</strong>
+            <span>同步学在浙大课程公告后，考勤、考核与提交规则会显示在这里；对齐笔记中提取的规则提醒会写入课次。</span>
+          </div>`;
+    }
+
+    return `
+      <div class="card course-hero" style="border-top:3px solid ${esc(course.color || "#1D5BBF")}">
+        <div>
+          <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap">
+            <button type="button" class="btn btn-ghost btn-xs" data-nav="courses">${ICONS.arrowLeft} 返回课程列表</button>
+            ${course.code ? `<span class="badge badge-neutral mono">${esc(course.code)}</span>` : ""}
+            ${course.semester ? `<span class="badge badge-blue">${esc(course.semester)}</span>` : ""}
+          </div>
+          <h1 class="page-title">${esc(course.name)}</h1>
+          <div class="course-hero-tags">
+            <span class="badge badge-neutral">${ICONS.user} ${esc(course.teacher || "教师未记录")}</span>
+            ${course.location ? `<span class="badge badge-neutral">${ICONS.pin} ${esc(course.location)}</span>` : ""}
+            ${course.credits ? `<span class="badge badge-neutral">${esc(String(course.credits))} 学分</span>` : ""}
+            ${pick(course, "campus") ? `<span class="badge badge-neutral">${esc(pick(course, "campus"))}</span>` : ""}
+          </div>
+        </div>
+        <div class="toolbar-group">
+          <button type="button" class="btn btn-secondary btn-sm" data-open-upload data-course="${esc(course.id)}">${ICONS.upload} 补充本地资料</button>
+          <button type="button" class="btn btn-secondary btn-sm danger-text" data-delete-course="${esc(course.id)}">${ICONS.trash} 删除课程</button>
+        </div>
+      </div>
+
+      <div class="underline-tabs">
+        ${[
+          { id: "lessons", label: `课次与对齐笔记 (${lessons.length})` },
+          { id: "assignments", label: `作业与 DDL (${courseAssignments.length})` },
+          { id: "materials", label: `课程资料 (${materials.length})` },
+          { id: "rules", label: "考核与课程规则" }
+        ]
+          .map(
+            (tab) =>
+              `<button type="button" class="underline-tab ${state.courseTab === tab.id ? "is-active" : ""}" data-course-tab="${tab.id}">${tab.label}</button>`
+          )
+          .join("")}
+      </div>
+
+      ${tabBody}`;
+  };
+
+  /* ========================================================================
+     View 3C: Lesson Studio (PPT × ASR)
+     ======================================================================== */
+  const slideTags = (tags) =>
+    asArray(tags)
+      .filter(Boolean)
+      .map((tag) => {
+        const value = String(tag);
+        if (/重点|key/i.test(value)) return `<span class="slide-tag slide-tag-key">🔥 ${esc(value)}</span>`;
+        if (/考点|exam/i.test(value)) return `<span class="slide-tag slide-tag-exam">🎯 ${esc(value)}</span>`;
+        if (/作业|homework|hw/i.test(value)) return `<span class="slide-tag slide-tag-hw">📝 ${esc(value)}</span>`;
+        return `<span class="slide-tag badge-neutral">${esc(value)}</span>`;
+      })
+      .join("");
+
+  const lessonNotes = (lesson) => pick(lesson, "notes") || {};
+
+  const renderLessonStudio = () => {
+    const detail = state.details.get(state.activeCourseId);
+    const course = (detail && detail.course) || courseById(state.activeCourseId) || {};
+    const lessons = asArray(detail && detail.lessons);
+    const lesson =
+      (state.lessonData && state.lessonData.lesson) ||
+      lessons.find((item) => item.id === state.activeLessonId) ||
+      defaultLessonFor(detail) ||
+      null;
+
+    if (!lesson) {
+      return `<div class="card empty-state">
+        <span class="empty-icon">${ICONS.book}</span>
+        <strong>该课程还没有课次</strong>
+        <span>同步教务课表或上传本地课件后，才能生成 PPT × ASR 对齐笔记。</span>
+        <button type="button" class="btn btn-secondary btn-sm" data-open-course="${esc(state.activeCourseId)}">返回课程详情</button>
+      </div>`;
+    }
+
+    const notes = lessonNotes(lesson);
+    const slides = asArray(pick(lesson, "slides"));
+    const status = pick(lesson, "noteStatus", "note_status") || "none";
+    const replayUrl = pick(lesson, "replayUrl", "replay_url") || "";
+    const keyTakeaways = asArray(pick(notes, "keyTakeaways", "key_takeaways"));
+    const ruleAlerts = asArray(pick(notes, "ruleAlerts", "rule_alerts"));
+    const warnings = asArray(pick(notes, "warnings"));
+    const styleMarkdown = asText(pick(notes, state.noteStyle === "exam" ? "exam" : state.noteStyle === "outline" ? "outline" : "detailed"));
+    const summary = pick(lesson, "summary") || "";
+
+    const emptyCta = `
+      <div class="card empty-state">
+        <span class="empty-icon">${ICONS.sparkles}</span>
+        <strong>${status === "failed" ? "上次生成失败" : "这讲还没有对齐笔记"}</strong>
+        <span>${
+          slides.length || asArray(pick(lesson, "asr")).length
+            ? "课件与课堂转写已经就位，可以直接用已绑定的模型生成逐页对齐笔记。"
+            : "需要先同步智云课堂的 PPT / ASR，或上传本地课件与转写文本。"
+        }</span>
+        <div class="toolbar-group" style="justify-content:center">
+          <button type="button" class="btn btn-primary btn-sm" data-align-lesson="${esc(lesson.id)}" ${state.aligning ? "disabled" : ""}>
+            ${state.aligning ? '<span class="spinner"></span> 正在生成…' : `${ICONS.sparkles} 立即用 AI 生成 PPT × ASR 对齐笔记`}
+          </button>
+          ${replayUrl ? `<a class="btn btn-secondary btn-sm" href="${esc(replayUrl)}" target="_blank" rel="noreferrer noopener">${ICONS.play} 直达智云回放</a>` : ""}
+          <button type="button" class="btn btn-ghost btn-sm" data-open-upload data-course="${esc(course.id || state.activeCourseId)}">${ICONS.upload} 上传本地课件</button>
+        </div>
+      </div>`;
+
+    let body = "";
+    if (state.noteStyle === "detailed") {
+      const slideCards = slides
+        .map((slide) => {
+          const page = Number(pick(slide, "page")) || 1;
+          const seconds = Number(pick(slide, "createdSec", "created_sec", "timestampSec", "timestamp_sec")) || 0;
+          const asrExcerpt = String(pick(slide, "asrExcerpt", "asr_excerpt") || "");
+          const teacherNote = String(pick(slide, "teacherNote", "teacher_note") || "");
+          const bullets = asArray(pick(slide, "pptBullets", "ppt_bullets"));
+          const expanded = state.expandedAsr.has(page);
+          const asrSegments = asArray(pick(lesson, "asr")).filter((segment) => {
+            const start = Number(pick(segment, "startSec", "start_sec")) || 0;
+            const end = Number(pick(slide, "endSec", "end_sec")) || 0;
+            return end && start >= seconds && start < end;
+          });
+          const span = seconds ? `${fmtDuration(seconds)}` : `P.${page}`;
+          return `
+            <article class="card aligned-card ${state.activeSlidePage === page ? "is-selected" : ""}" id="slide-card-${page}" data-card-slide="${page}">
+              <div class="aligned-card-head">
+                <div class="aligned-card-title-wrap">
+                  <span class="aligned-page-pill mono">P.${page}</span>
+                  <h3 class="aligned-card-title">${esc(pick(slide, "title") || `第 ${page} 页`)}</h3>
+                  <div class="slide-nav-tags">${slideTags(pick(slide, "tags"))}</div>
+                </div>
+                ${
+                  replayUrl
+                    ? `<a class="replay-capsule mono" href="${esc(replayAt(replayUrl, seconds))}" target="_blank" rel="noreferrer noopener" title="打开智云回放并在可支持时定位到该时间点">${ICONS.play} ${esc(span)}</a>`
+                    : `<span class="replay-capsule mono" title="该课次没有回放链接">${ICONS.play} ${esc(span)}</span>`
+                }
+              </div>
+              ${
+                pick(slide, "imgUrl", "img_url")
+                  ? `<div class="media-frame"><img class="slide-thumb" src="${esc(pick(slide, "imgUrl", "img_url"))}" alt="第 ${page} 页课件缩略图" loading="lazy" style="max-height:240px;object-fit:contain"/></div>`
+                  : ""
+              }
+              <div class="aligned-body-grid">
+                <div class="aligned-panel aligned-panel-ppt">
+                  <div class="aligned-panel-label">📄 PPT 核心内容</div>
+                  ${
+                    bullets.length
+                      ? `<ul class="bullet-list">${bullets.map((bullet) => `<li>${esc(bullet)}</li>`).join("")}</ul>`
+                      : `<div class="empty-state-inline">这一页没有提取到文字大纲（可能是图片型课件）。</div>`
+                  }
+                </div>
+                <div class="aligned-panel aligned-panel-asr">
+                  <div class="aligned-panel-label">🎙️ 老师口述补充</div>
+                  ${
+                    teacherNote
+                      ? `<ul class="bullet-list"><li>${esc(teacherNote)}</li></ul>`
+                      : `<div class="empty-state-inline">模型没有为这一页生成口述补充。</div>`
+                  }
+                  ${asrExcerpt ? `<div class="exam-callout">${esc(asrExcerpt)}</div>` : ""}
+                </div>
+              </div>
+              ${
+                asrSegments.length
+                  ? `<div class="raw-asr-wrap">
+                      <button type="button" class="raw-asr-toggle" data-toggle-asr="${page}">
+                        ${ICONS.chevronDown}
+                        <span>${expanded ? "收起原始 ASR 转写摘录" : `查看原始 ASR 转写摘录（${asrSegments.length} 段原话）`}</span>
+                      </button>
+                      ${
+                        expanded
+                          ? `<div class="raw-asr-box">${asrSegments
+                              .map(
+                                (segment) =>
+                                  `<div><span class="asr-line-time mono">[${esc(fmtDuration(pick(segment, "startSec", "start_sec")))}]</span><span>${esc(
+                                    pick(segment, "text") || ""
+                                  )}</span></div>`
+                              )
+                              .join("")}</div>`
+                          : ""
+                      }
+                    </div>`
+                  : ""
+              }
+            </article>`;
+        })
+        .join("");
+
+      body = slides.length
+        ? `<div class="studio-dual-pane">
+            <aside class="card slide-rail" aria-label="PPT 逐页导航">
+              <div class="slide-rail-head">
+                <span>PPT 逐页导航</span>
+                <span class="mono">${slides.length} 页</span>
+              </div>
+              ${slides
+                .map((slide) => {
+                  const page = Number(pick(slide, "page")) || 1;
+                  const seconds = Number(pick(slide, "createdSec", "created_sec", "timestampSec", "timestamp_sec")) || 0;
+                  return `
+                  <button type="button" class="slide-nav-card ${state.activeSlidePage === page ? "is-active" : ""}" data-select-slide="${page}">
+                    <div class="slide-nav-top">
+                      <span class="slide-page-badge mono">P.${page}</span>
+                      <div class="slide-nav-tags">${slideTags(pick(slide, "tags"))}</div>
+                    </div>
+                    <div class="slide-nav-title">${esc(pick(slide, "title") || `第 ${page} 页`)}</div>
+                    ${seconds ? `<div class="slide-nav-time mono">▶ ${esc(fmtDuration(seconds))}</div>` : ""}
+                  </button>`;
+                })
+                .join("")}
+            </aside>
+            <div class="aligned-stream">${slideCards}</div>
+          </div>`
+        : `<div class="card">
+            <div class="md-body">${styleMarkdown ? renderMarkdown(styleMarkdown) : renderMarkdown(String(summary || "暂无逐页对齐数据。"))}</div>
+          </div>`;
+    } else {
+      const markdown = styleMarkdown || (state.noteStyle === "exam" ? asText(pick(notes, "detailed")) : asText(pick(notes, "detailed")));
+      body = markdown
+        ? `<div class="card">
+            <div style="display:flex;align-items:center;justify-content:flex-end;gap:10px;flex-wrap:wrap;margin-bottom:4px">
+              <button type="button" class="btn btn-soft btn-xs" data-copy-notes="${esc(state.noteStyle)}">${ICONS.copy} 复制为 Markdown</button>
+            </div>
+            <div class="md-body">${renderMarkdown(markdown)}</div>
+          </div>`
+        : `<div class="card empty-state">
+            <span class="empty-icon">${ICONS.sparkles}</span>
+            <strong>该风格还没有内容</strong>
+            <span>可以先切换到「逐页精讲」，或点击上方按钮重新生成笔记。</span>
+          </div>`;
+    }
+
+    const lessonDataMaterials = state.lessonData && state.lessonData.lesson && state.lessonData.lesson.id === lesson.id
+      ? asArray(state.lessonData.materials)
+      : [];
+    const lessonMaterials = (lessonDataMaterials.length ? lessonDataMaterials : asArray(detail && detail.materials)).filter(
+      (material) => pick(material, "lessonId", "lesson_id") === lesson.id || lessonDataMaterials.length
+    );
+
+    return `
+      <div class="card studio-toolbar">
+        <div class="studio-toolbar-left">
+          <button type="button" class="btn btn-ghost btn-sm" data-open-course="${esc(course.id || state.activeCourseId)}">
+            ${ICONS.arrowLeft} ${esc(course.name || "课程")}
+          </button>
+          <select id="studio-lesson-select" class="select studio-lesson-select" aria-label="切换课次">
+            ${lessons
+              .map(
+                (item) =>
+                  `<option value="${esc(item.id)}" ${item.id === lesson.id ? "selected" : ""}>第 ${esc(pick(item, "indexNum", "index_num") || "")} 讲 · ${esc(
+                    item.title || ""
+                  )}${item.date ? ` (${esc(fmtDate(item.date))})` : ""}</option>`
+              )
+              .join("")}
+          </select>
+          <div class="pill-tabs" role="tablist" aria-label="笔记风格切换">
+            ${[
+              { id: "detailed", label: "逐页精讲" },
+              { id: "exam", label: "考前冲刺" },
+              { id: "outline", label: "精简大纲" }
+            ]
+              .map(
+                (style) =>
+                  `<button type="button" class="pill-tab ${state.noteStyle === style.id ? "is-active" : ""}" data-note-style="${style.id}">${style.label}</button>`
+              )
+              .join("")}
+          </div>
+        </div>
+        <div class="studio-toolbar-right">
+          ${
+            replayUrl
+              ? `<a class="btn btn-secondary btn-sm" href="${esc(replayUrl)}" target="_blank" rel="noreferrer noopener">${ICONS.play} 直达智云回放</a>`
+              : ""
+          }
+          <button type="button" class="btn btn-secondary btn-sm" data-align-lesson="${esc(lesson.id)}" ${state.aligning ? "disabled" : ""}>
+            ${state.aligning ? `<span class="spinner"></span> 生成中…` : `${ICONS.sparkles} AI 重新生成对齐笔记`}
+          </button>
+          <button type="button" class="btn btn-primary btn-sm" data-export-lesson-md="${esc(lesson.id)}">${ICONS.download} 导出 Markdown</button>
+        </div>
+      </div>
+
+      ${
+        summary || keyTakeaways.length
+          ? `<section class="card studio-summary-banner">
+              <div>
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                  <span class="badge badge-blue">本讲要点</span>
+                  <span style="font-size:12px;color:var(--ink-muted)">${esc(fmtDate(lesson.date))} · ${slides.length} 页 PPT 对齐 · ${
+                    asArray(pick(lesson, "asr")).length
+                  } 段 ASR${pick(notes, "modelUsed", "model_used") ? ` · ${esc(pick(notes, "modelUsed", "model_used"))}` : ""}</span>
+                </div>
+                ${summary ? `<p style="margin:10px 0 0;font-size:13.5px;line-height:1.7;color:var(--ink-secondary)">${esc(summary)}</p>` : ""}
+                ${
+                  keyTakeaways.length
+                    ? `<ol class="takeaway-list">${keyTakeaways.map((item) => `<li>${esc(item)}</li>`).join("")}</ol>`
+                    : ""
+                }
+              </div>
+              ${
+                ruleAlerts.length || warnings.length
+                  ? `<div class="studio-alert-box">
+                      <div class="studio-alert-title">${ICONS.alert} 规则提醒与生成说明</div>
+                      <div class="studio-alert-body">
+                        ${ruleAlerts
+                          .slice(0, 4)
+                          .map((alert) => `· ${esc(pick(alert, "summary") || alert)}${pick(alert, "evidence") ? `（原文：${esc(pick(alert, "evidence"))}）` : ""}`)
+                          .join("<br/>")}
+                        ${warnings.length ? `<div style="margin-top:6px;color:var(--ink-muted)">${esc(warnings.slice(0, 3).join("；"))}</div>` : ""}
+                      </div>
+                    </div>`
+                  : ""
+              }
+            </section>`
+          : ""
+      }
+
+      ${
+        status !== "ready" && !styleMarkdown && !keyTakeaways.length
+          ? emptyCta
+          : ""
+      }
+
+      ${slides.length || status === "ready" || styleMarkdown ? body : ""}
+
+      ${
+        lessonMaterials.length
+          ? `<div class="card" style="margin-top:16px">
+              <h3 class="section-title" style="margin-bottom:10px">${ICONS.file} 本讲课件与资料</h3>
+              <div class="toolbar-group">
+                ${lessonMaterials
+                  .map(
+                    (material) =>
+                      `<a class="btn btn-secondary btn-xs" href="/api/materials/${esc(material.id)}/download" download>${ICONS.download} ${esc(
+                        pick(material, "name") || "文件"
+                      )}</a>`
+                  )
+                  .join("")}
+              </div>
+            </div>`
+          : ""
+      }`;
+  };
+
+  /* ========================================================================
+     View 4: AI Study Copilot (streaming SSE)
+     ======================================================================== */
+  const DOC_TYPE_OPTIONS = [
+    { id: "course", label: "课程规则与公告" },
+    { id: "lesson", label: "课次对齐笔记" },
+    { id: "slide", label: "PPT 原页" },
+    { id: "asr", label: "ASR 语音转写" },
+    { id: "assignment", label: "作业原文与 DDL" },
+    { id: "material", label: "课程资料正文" }
+  ];
+
+  const PROMPT_CARDS = [
+    { id: "deadlines", title: "理清最近的作业与截止时间", desc: "汇总学在浙大与课堂口头作业，保留原文要求与截止时刻。", query: "我最近有哪些待交作业？请按截止时间列出，并保留老师原文里的要求。" },
+    { id: "review", title: "把最近一讲整理成复习提纲", desc: "从 PPT 原页与 ASR 转写中提炼结构，标出考点与易错点。", query: "把最近一讲的 PPT 与课堂转写整理成一份复习提纲，标出重点与易错点，并给出出处。" },
+    { id: "quiz", title: "根据课程资料出 5 道自测题", desc: "题目与参考答案都要求能回到课件或转写原文核验。", query: "根据最近一讲的课件和课堂转写，出 5 道自测题并给出参考答案与原文出处。" },
+    { id: "concept", title: "用课堂原话解释一个概念", desc: "先检索你的课程资料，再区分老师原话与通用解释。", query: "请用课件和老师课堂上讲过的话，解释这学期最核心的一个概念，并注明是原话还是通用解释。" }
+  ];
+
+  const activeCopilotModel = () => {
+    const id = state.bindings && state.bindings.copilot;
+    return state.models.find((model) => model.id === id) || state.models.find((model) => model.enabled !== false) || state.models[0] || null;
+  };
+
+  const scopeLabel = () => {
+    const selected = state.copilot.courseIds;
+    if (!state.courses.length) return "尚未同步课程";
+    if (!selected.size || selected.size === state.courses.length) return `全部已同步课程（${state.courses.length} 门）`;
+    const names = state.courses.filter((course) => selected.has(course.id)).map((course) => course.name);
+    return names.length > 2 ? `${names.slice(0, 2).join("、")} 等 ${names.length} 门` : names.join("、");
+  };
+
+  const renderCitationBar = (citations) => {
+    if (!asArray(citations).length) return "";
+    return `<div class="ai-citations-bar">
+      <span>原文溯源（点击右侧展开）：</span>
+      ${citations
+        .map(
+          (citation) =>
+            `<button type="button" class="citation-pill ${citation.docType === "asr" ? "is-asr" : citation.docType === "assignment" ? "is-courses" : ""}" data-open-evidence="${esc(
+              citation.id
+            )}">[${esc(citation.label || citation.title || citation.id)}]</button>`
+        )
+        .join("")}
+    </div>`;
+  };
+
+  const renderCopilotMessages = () => {
+    const copilot = state.copilot;
+    const messages = copilot.messages
+      .map((message) => {
+        if (message.role === "user") {
+          return `<div class="chat-msg chat-msg-user">${esc(message.content)}</div>`;
+        }
+        return `<div class="chat-msg chat-msg-ai">
+          <div class="ai-msg-head">
+            <span style="display:inline-flex;align-items:center;gap:6px;font-weight:600;color:var(--accent)">${ICONS.sparkles} 求是学伴</span>
+            <span>${esc(message.meta || "基于本机课程资料与引用作答")}</span>
+          </div>
+          <div class="ai-msg-body md-body">${renderMarkdown(message.content || "")}</div>
+          ${renderCitationBar(message.citations)}
+        </div>`;
+      })
+      .join("");
+
+    const streaming = copilot.streaming
+      ? `<div class="chat-msg chat-msg-ai" id="stream-msg">
+          <div class="ai-msg-head">
+            <span style="display:inline-flex;align-items:center;gap:6px;font-weight:600;color:var(--accent)">${ICONS.sparkles} 求是学伴</span>
+            <span class="stream-status" id="stream-status">${
+              copilot.streamError ? esc(copilot.streamError) : `<span class="spinner"></span> ${esc(copilot.status || "正在检索课程资料…")}`
+            }</span>
+          </div>
+          <div class="ai-msg-body md-body" id="stream-body">${renderMarkdown(copilot.streamContent || "")}${
+            copilot.streamContent ? '<span class="stream-cursor"></span>' : ""
+          }</div>
+          <div id="stream-citations">${renderCitationBar(copilot.streamCitations)}</div>
+        </div>`
+      : "";
+
+    const empty =
+      !messages && !streaming
+        ? `<div class="card empty-state" style="background:var(--bg-subtle);border-style:dashed">
+            <span class="empty-icon">${ICONS.sparkles}</span>
+            <strong>开始一次可溯源的复习问答</strong>
+            <span>回答只基于本机已同步的 PPT、ASR 转写、对齐笔记和作业原文；每条结论都会带上可点击的原文引用。</span>
+          </div>`
+        : "";
+
+    return `${empty}${messages}${streaming}`;
+  };
+
+  const renderCopilot = () => {
+    const model = activeCopilotModel();
+    const selectedCourses = state.copilot.courseIds;
+    const allSelected = state.courses.length > 0 && selectedCourses.size === state.courses.length;
+    return `
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">AI 复习私教（可溯源问答）</h1>
+          <p class="page-subtitle">严格基于本机课程资料回答；点击任意来源胶囊会在右侧抽屉展示 PPT 原页、ASR 原话或作业原文</p>
+        </div>
+        <button type="button" class="btn btn-secondary btn-sm" data-clear-copilot>${ICONS.trash} 清空对话</button>
+      </div>
+
+      <div class="copilot-layout">
+        <aside class="card copilot-scope-panel">
+          <div>
+            <div style="font-size:12px;font-weight:700;color:var(--ink-muted);margin-bottom:8px;text-transform:uppercase">检索课程范围</div>
+            ${
+              state.courses.length
+                ? `<div class="scope-list">
+                    <button type="button" class="scope-btn ${allSelected ? "is-active" : ""}" data-copilot-all>
+                      <span>全部课程</span>
+                      <span class="badge badge-neutral">${state.courses.length}</span>
+                    </button>
+                    ${state.courses
+                      .map(
+                        (course) => `
+                      <div class="scope-btn ${selectedCourses.has(course.id) ? "is-active" : ""}">
+                        <label class="source-check-row" style="gap:7px;min-width:0;cursor:pointer">
+                          <input type="checkbox" data-copilot-course="${esc(course.id)}" ${selectedCourses.has(course.id) ? "checked" : ""} />
+                          <span class="shortcut-dot" style="background:${esc(course.color || "#1D5BBF")}"></span>
+                          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1">${esc(course.name)}</span>
+                        </label>
+                      </div>`
+                      )
+                      .join("")}
+                  </div>`
+                : `<div class="timetable-empty-note">还没有课程。同步或新建课程后即可限定检索范围。</div>`
+            }
+          </div>
+
+          <div style="border-top:1px solid var(--border-subtle);padding-top:12px">
+            <div style="font-size:12px;font-weight:700;color:var(--ink-muted);margin-bottom:8px;text-transform:uppercase">允许检索的知识源</div>
+            ${DOC_TYPE_OPTIONS.map(
+              (option) => `
+              <label class="source-check-row">
+                <input type="checkbox" data-copilot-doctype="${option.id}" ${state.copilot.docTypes.has(option.id) ? "checked" : ""} />
+                <span>${option.label}</span>
+              </label>`
+            ).join("")}
+          </div>
+
+          <div style="border-top:1px solid var(--border-subtle);padding-top:12px;font-size:11.5px;color:var(--ink-muted);line-height:1.6">
+            当前私教模型：<strong class="mono" style="color:var(--ink-primary)">${
+              model ? esc(`${model.model}（${model.protocol === "anthropic" ? "Anthropic" : "OpenAI"}）`) : "尚未配置"
+            }</strong><br/>
+            引用来自本地全文索引，模型不会联网补写事实；找不到依据时会直接说明。
+          </div>
+        </aside>
+
+        <div class="copilot-main">
+          <div class="prompt-cards-grid">
+            ${PROMPT_CARDS.map(
+              (prompt) => `
+              <button type="button" class="prompt-card" data-copilot-prompt="${esc(prompt.query)}">
+                <div class="prompt-card-title">${ICONS.sparkles} ${esc(prompt.title)}</div>
+                <div class="prompt-card-desc">${esc(prompt.desc)}</div>
+              </button>`
+            ).join("")}
+          </div>
+
+          <div class="chat-thread" id="copilot-thread">${renderCopilotMessages()}</div>
+
+          ${
+            state.models.length === 0
+              ? `<div class="card" style="padding:12px 16px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+                  <span style="font-size:12.5px;color:var(--ink-secondary)">还没有配置 AI 模型，配置后才能生成回答。</span>
+                  <button type="button" class="btn btn-primary btn-xs" data-nav="settings">去配置模型</button>
+                </div>`
+              : ""
+          }
+
+          <form id="copilot-form" class="card copilot-composer">
+            <input type="text" id="copilot-input" class="input" placeholder="针对「${esc(scopeLabel())}」提问，例如：这次作业的原文要求是什么？" autocomplete="off" ${
+              state.copilot.streaming ? "disabled" : ""
+            } />
+            ${
+              state.copilot.streaming
+                ? `<button type="button" class="btn btn-secondary btn-sm" data-stop-copilot>停止</button>`
+                : `<button type="submit" class="btn btn-primary btn-sm">${ICONS.send} 发送</button>`
+            }
+          </form>
+        </div>
+      </div>`;
+  };
+
+  const scrollCopilot = () => {
+    requestAnimationFrame(() => {
+      const thread = document.getElementById("copilot-thread");
+      if (thread && thread.lastElementChild) {
+        thread.lastElementChild.scrollIntoView({ behavior: "smooth", block: "end" });
+      }
+    });
+  };
+
+  const updateStreamDom = () => {
+    const body = document.getElementById("stream-body");
+    const status = document.getElementById("stream-status");
+    const citations = document.getElementById("stream-citations");
+    if (!body) return;
+    if (state.copilot.streamError) {
+      body.innerHTML = `<p>${esc(state.copilot.streamError)}</p>`;
+    } else {
+      body.innerHTML = renderMarkdown(state.copilot.streamContent || "") + (state.copilot.streamContent ? '<span class="stream-cursor"></span>' : "");
+    }
+    if (status) {
+      status.innerHTML = state.copilot.streamError
+        ? esc(state.copilot.streamError)
+        : `<span class="spinner"></span> ${esc(state.copilot.status || "正在检索课程资料…")}`;
+    }
+    if (citations) citations.innerHTML = renderCitationBar(state.copilot.streamCitations);
+  };
+
+  const loadCopilotHistory = async () => {
+    if (state.copilot.loaded) return;
+    state.copilot.loaded = true;
+    try {
+      const data = await api("/api/copilot/history");
+      const messages = asArray(data.messages).map((message) => ({
+        id: message.id,
+        role: message.role === "assistant" ? "assistant" : "user",
+        content: String(message.content || ""),
+        citations: asArray(message.citations),
+        meta: ""
+      }));
+      for (const message of messages) {
+        for (const citation of asArray(message.citations)) {
+          if (citation && citation.id) state.citationIndex.set(citation.id, citation);
+        }
+      }
+      state.copilot.messages = messages;
+    } catch (err) {
+      /* history is optional */
+    }
+  };
+
+  const sendCopilot = async (text) => {
+    const query = String(text || "").trim();
+    if (!query || state.copilot.streaming) return;
+    if (!state.models.length) {
+      toast("请先在「同步与设置 → AI 模型」中配置一个模型", "warn");
+      return;
+    }
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    state.copilot.abort = controller;
+    state.copilot.messages.push({ role: "user", content: query, citations: [] });
+    state.copilot.streaming = true;
+    state.copilot.streamContent = "";
+    state.copilot.streamCitations = [];
+    state.copilot.streamError = "";
+    state.copilot.status = "正在检索课程资料…";
+    renderWorkspace();
+    scrollCopilot();
+
+    const courseIds = [...state.copilot.courseIds];
+    const scope = {
+      courseIds: courseIds.length === state.courses.length ? [] : courseIds,
+      docTypes: state.copilot.docTypes.size === DOC_TYPE_OPTIONS.length ? [] : [...state.copilot.docTypes]
+    };
+    const payload = {
+      messages: state.copilot.messages.slice(-24).map((message) => ({ role: message.role, content: message.content })),
+      scope
+    };
+
+    const reducer = (acc, event) => {
+      if (!event || typeof event !== "object") return;
+      if (event.type === "status") {
+        state.copilot.status = String(event.text || "正在检索…");
+        updateStreamDom();
+      } else if (event.type === "text") {
+        state.copilot.streamContent += String(event.text || "");
+        updateStreamDom();
+        scrollCopilot();
+      } else if (event.type === "reset_text") {
+        state.copilot.streamContent = String(event.text || "");
+        updateStreamDom();
+      } else if (event.type === "citations") {
+        state.copilot.streamCitations = asArray(event.citations);
+        for (const citation of state.copilot.streamCitations) {
+          if (citation && citation.id) state.citationIndex.set(citation.id, citation);
+        }
+        updateStreamDom();
+      } else if (event.type === "done") {
+        if (event.content) state.copilot.streamContent = String(event.content);
+        if (asArray(event.citations).length) state.copilot.streamCitations = asArray(event.citations);
+        acc.done = true;
+      } else if (event.type === "error") {
+        state.copilot.streamError = String(event.message || "生成回答失败");
+        acc.error = state.copilot.streamError;
+      }
+    };
+
+    try {
+      const response = await fetch("/api/copilot/chat", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+        signal: controller ? controller.signal : undefined
+      });
+      if (!response.ok) {
+        const raw = await response.text();
+        let message = `请求失败（HTTP ${response.status}）`;
+        try {
+          const parsed = JSON.parse(raw);
+          message = parsed.error || parsed.message || message;
+        } catch (_) {
+          /* keep generic message */
+        }
+        throw new Error(message);
+      }
+      if (!response.body || typeof response.body.getReader !== "function") {
+        throw new Error("当前浏览器不支持流式响应，请使用最新版 Chrome / Edge / Safari");
+      }
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      const acc = { done: false, error: "" };
+      let buffer = "";
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let index = buffer.indexOf("\n\n");
+        while (index >= 0) {
+          const chunk = buffer.slice(0, index);
+          buffer = buffer.slice(index + 2);
+          for (const line of chunk.split("\n")) {
+            const trimmed = line.trim();
+            if (!trimmed.startsWith("data:")) continue;
+            const bodyText = trimmed.slice(5).trim();
+            if (!bodyText || bodyText === "[DONE]") continue;
+            try {
+              reducer(acc, JSON.parse(bodyText));
+            } catch (_) {
+              /* ignore malformed keep-alive frames */
+            }
+          }
+          index = buffer.indexOf("\n\n");
+        }
+      }
+      if (state.copilot.streamError) throw new Error(state.copilot.streamError);
+      state.copilot.messages.push({
+        role: "assistant",
+        content: state.copilot.streamContent,
+        citations: state.copilot.streamCitations,
+        meta: `基于 ${scopeLabel()} · ${new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}`
+      });
+    } catch (err) {
+      const aborted = err && (err.name === "AbortError" || /aborted/i.test(String(err.message || "")));
+      const message = aborted ? "已停止生成。" : err && err.message ? err.message : "生成回答失败";
+      state.copilot.streamError = message;
+      state.copilot.messages.push({
+        role: "assistant",
+        content: state.copilot.streamContent || `（本次回答没有完成：${message}）`,
+        citations: state.copilot.streamCitations,
+        meta: "请求未完成"
+      });
+      toast(message, "error");
+    } finally {
+      state.copilot.streaming = false;
+      state.copilot.abort = null;
+      state.copilot.status = "";
+      state.copilot.streamContent = "";
+      state.copilot.streamCitations = [];
+      state.copilot.streamError = "";
+      renderWorkspace({ keepScroll: true });
+      scrollCopilot();
+    }
+  };
+
+  /* ========================================================================
+     View 5: Sync & Settings
+     ======================================================================== */
+  const protocolLabel = (protocol) => (protocol === "anthropic" ? "Anthropic" : "OpenAI");
+  const modelOptionLabel = (model) =>
+    `${model.name || model.model} · ${model.model} [${protocolLabel(model.protocol)}]${model.supportsVision ? " · 视觉" : ""}`;
+
+  const currentModelForm = () => {
+    if (state.editingModelId === "__new__") {
+      return (
+        state.modelDraft || {
+          id: "__new__",
+          name: "",
+          protocol: "openai",
+          baseUrl: "",
+          apiKey: "",
+          model: "",
+          supportsVision: false,
+          maxTokens: 4096,
+          temperature: null
+        }
+      );
+    }
+    if (state.modelDraft) return state.modelDraft;
+    return state.models.find((model) => model.id === state.editingModelId) || state.models[0] || null;
+  };
+
+  const renderSettingsAccount = () => {
+    const settings = state.settings;
+    const sources = settings.sources || {};
+    const configured = Boolean(state.vault && state.vault.configured);
+    return `
+      <div class="settings-grid">
+        <div class="card settings-card">
+          <h3 class="settings-card-title">浙大统一身份认证（本机加密）</h3>
+          <p class="settings-card-desc">账号密码只保存在本机的 AES-256-GCM 加密保险箱中，直连学校官方系统，不经过任何第三方服务器。</p>
+          ${
+            configured
+              ? `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+                  <span class="badge badge-emerald">已保存凭据</span>
+                  <span class="mono" style="font-size:12px;color:var(--ink-secondary)">${esc(state.vault.usernameMasked || "")}</span>
+                  <span class="badge ${state.vault.hasSessionCookies ? "badge-blue" : "badge-neutral"}">${
+                    state.vault.hasSessionCookies ? "已有可用会话 Cookie" : "暂无会话 Cookie"
+                  }</span>
+                </div>`
+              : `<div class="privacy-callout" style="margin-bottom:12px">
+                  <span class="privacy-callout-icon">${ICONS.shield}</span>
+                  <div>还没有保存浙大账号。填写后可测试登录并开始同步课表、智云课堂与学在浙大。</div>
+                </div>`
+          }
+
+          <div class="field-group">
+            <div class="field-label">培养层次 / 教务系统</div>
+            <div class="pill-tabs" style="width:fit-content">
+              <button type="button" class="pill-tab ${settings.identityType === "zdbk" ? "" : "is-active"}" data-set-identity="yjsy">研究生 (yjsy)</button>
+              <button type="button" class="pill-tab ${settings.identityType === "zdbk" ? "is-active" : ""}" data-set-identity="zdbk">本科生 (zdbk)</button>
+            </div>
+          </div>
+
+          <div class="field-group">
+            <label class="field-label" for="set-student-id">统一身份认证学号</label>
+            <input id="set-student-id" class="input mono" placeholder="如 22500001" autocomplete="username" value="${esc(state.accountDraft.studentId || "")}" />
+          </div>
+
+          <div class="field-group">
+            <label class="field-label" for="set-password">统一认证密码</label>
+            <div style="display:flex;gap:8px">
+              <input id="set-password" type="password" class="input mono" placeholder="仅保存在本机加密保险箱" autocomplete="current-password" value="${esc(
+                state.accountDraft.password || ""
+              )}" />
+              <button type="button" class="btn btn-secondary btn-sm" data-toggle-password aria-label="显示或隐藏密码">${ICONS.eye}</button>
+            </div>
+          </div>
+
+          <div class="toolbar-group" style="padding-top:4px">
+            <button type="button" class="btn btn-primary btn-sm" data-save-credentials>保存凭据</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-test-connection>测试登录</button>
+            <button type="button" class="btn btn-ghost btn-sm danger-text" data-clear-credentials>清除已保存凭据</button>
+          </div>
+          <div class="field-hint">如遇到图形验证码，应用会暂停并弹出验证码输入，由你本人完成。</div>
+        </div>
+
+        <div class="card settings-card">
+          <h3 class="settings-card-title">数据源与自动同步</h3>
+          <p class="settings-card-desc">选择同步哪些学校系统。关闭某源不会删除已经同步到本机的内容。</p>
+          ${[
+            { key: "jw", title: settings.identityType === "zdbk" ? "本科教务课表 (zdbk)" : "研究生教务课表 (yjsy)", sub: "课程、时间、地点、教师与学期" },
+            { key: "zhiyun", title: "智云课堂 (PPT 与 ASR)", sub: "每讲回放链接、课件与语音转写" },
+            { key: "courses", title: "学在浙大 (作业与课件)", sub: "正式作业要求、附件与截止时间" }
+          ]
+            .map(
+              (row) => `
+            <div class="setting-row">
+              <div>
+                <div class="setting-row-title">${esc(row.title)}</div>
+                <div class="setting-row-sub">${esc(row.sub)}</div>
+              </div>
+              <label class="switch">
+                <input type="checkbox" data-toggle-source="${row.key}" ${sources[row.key] ? "checked" : ""} />
+                <span class="switch-track"></span>
+              </label>
+            </div>`
+            )
+            .join("")}
+
+          <div class="field-group" style="margin-top:4px">
+            <label class="field-label" for="set-sync-schedule">同步策略</label>
+            <select id="set-sync-schedule" class="select" data-sync-schedule>
+              <option value="manual" ${settings.syncSchedule === "manual" ? "selected" : ""}>仅手动点击「立即同步」</option>
+              <option value="after30m" ${settings.syncSchedule === "after30m" ? "selected" : ""}>课后 30 分钟内自动检测</option>
+              <option value="nightly" ${settings.syncSchedule === "nightly" ? "selected" : ""}>每晚定时增量同步</option>
+            </select>
+            <div class="field-hint">自动同步由本机服务执行，不会上传任何课件或笔记到云端。</div>
+          </div>
+
+          <div class="toolbar-group">
+            <button type="button" class="btn btn-primary btn-sm" data-sync-now>${ICONS.refresh} 立即同步</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-demo-seed>加载虚构示例体验</button>
+            <button type="button" class="btn btn-ghost btn-sm danger-text" data-demo-clear>清除演示数据</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card settings-card">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+          <div>
+            <h3 class="settings-card-title">最近同步日志</h3>
+            <p class="settings-card-desc" style="margin-top:2px">记录每次同步的数据源、结果与错误信息</p>
+          </div>
+          <span class="badge badge-neutral">共 ${state.syncLogs.length} 条</span>
+        </div>
+        <div class="log-table-wrap">
+          <table class="log-table">
+            <thead>
+              <tr>
+                <th>开始时间</th>
+                <th>数据源</th>
+                <th>结果</th>
+                <th>耗时</th>
+                <th>状态</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${
+                state.syncLogs.length
+                  ? state.syncLogs
+                      .slice(0, 20)
+                      .map((log) => {
+                        const startedAt = pick(log, "startedAt", "started_at");
+                        const finishedAt = pick(log, "finishedAt", "finished_at");
+                        let sources = pick(log, "sources") || {};
+                        if (typeof sources === "string") {
+                          try {
+                            sources = JSON.parse(sources);
+                          } catch (_) {
+                            sources = {};
+                          }
+                        }
+                        const sourceText =
+                          sources && typeof sources === "object" && !Array.isArray(sources)
+                            ? Object.keys(sources)
+                                .filter((key) => sources[key])
+                                .map((key) => ({ jw: "教务", zhiyun: "智云", courses: "学在浙大" }[key] || key))
+                                .join(" / ")
+                            : String(sources || "");
+                        let duration = "—";
+                        if (startedAt && finishedAt) {
+                          const seconds = Math.max(0, Math.round((new Date(finishedAt).getTime() - new Date(startedAt).getTime()) / 1000));
+                          duration = `${seconds}s`;
+                        }
+                        const status = String(pick(log, "status") || "");
+                        return `
+                        <tr>
+                          <td class="mono" style="white-space:nowrap;color:var(--ink-muted)">${esc(fmtDateTime(startedAt))}</td>
+                          <td style="font-weight:600;white-space:nowrap">${esc(sourceText || "—")}</td>
+                          <td>${esc(pick(log, "summary") || pick(log, "error") || "—")}</td>
+                          <td class="mono" style="color:var(--ink-muted)">${esc(duration)}</td>
+                          <td><span class="badge ${
+                            status === "success" ? "badge-emerald" : status === "running" ? "badge-blue" : status === "partial" ? "badge-amber" : "badge-rose"
+                          }">${esc(
+                            { success: "成功", running: "进行中", partial: "部分成功", failed: "失败", challenge_required: "需验证码" }[status] || status || "—"
+                          )}</span></td>
+                        </tr>`;
+                      })
+                      .join("")
+                  : `<tr><td colspan="5" style="text-align:center;color:var(--ink-muted);padding:24px">还没有同步记录</td></tr>`
+              }
+            </tbody>
+          </table>
+        </div>
+      </div>`;
+  };
+
+  const renderSettingsModels = () => {
+    const models = state.models;
+    const form = currentModelForm();
+    const isCreating = state.editingModelId === "__new__";
+    const bindings = state.bindings || {};
+    const visionModels = models.filter((model) => model.supportsVision);
+
+    const editor = form
+      ? `<div class="model-editor-box">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px">
+            <strong style="font-size:13px">${isCreating ? "新增模型配置" : `编辑模型：${esc(form.name || form.model || "")}`}</strong>
+            ${!isCreating ? `<button type="button" class="btn btn-ghost btn-xs danger-text" data-delete-model>删除此模型</button>` : ""}
+          </div>
+
+          <div class="field-group">
+            <div class="field-label">接口协议</div>
+            <div class="pill-tabs" style="width:fit-content">
+              <button type="button" class="pill-tab ${form.protocol === "openai" || !form.protocol ? "is-active" : ""}" data-model-protocol="openai">OpenAI 协议 (/v1/chat/completions)</button>
+              <button type="button" class="pill-tab ${form.protocol === "anthropic" ? "is-active" : ""}" data-model-protocol="anthropic">Anthropic 协议 (/v1/messages)</button>
+            </div>
+            <div class="field-hint">${
+              form.protocol === "anthropic"
+                ? "适用于 Claude 官方与所有兼容 Anthropic Messages 协议的服务。"
+                : "适用于 DeepSeek、OpenAI、通义千问、OpenRouter、本地 Ollama 等 OpenAI 兼容接口。"
+            }</div>
+          </div>
+
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+            <div class="field-group">
+              <label class="field-label" for="set-model-name">自定义名称</label>
+              <input id="set-model-name" class="input" placeholder="如 日常问答 / 精讲笔记" value="${esc(form.name || "")}" />
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="set-model">Model ID</label>
+              <input id="set-model" class="input mono" placeholder="${
+                form.protocol === "anthropic" ? "claude-sonnet-4-5" : "deepseek-chat / gpt-4o"
+              }" value="${esc(form.model || "")}" />
+            </div>
+          </div>
+
+          <div class="field-group">
+            <label class="field-label" for="set-base-url">Base URL</label>
+            <input id="set-base-url" class="input mono" placeholder="${
+              form.protocol === "anthropic" ? "https://api.anthropic.com" : "https://api.openai.com/v1"
+            }" value="${esc(form.baseUrl || "")}" />
+          </div>
+
+          <div class="field-group">
+            <label class="field-label" for="set-api-key">API Key</label>
+            <input id="set-api-key" type="password" class="input mono" placeholder="${
+              form.hasApiKey ? `已保存：${esc(form.apiKeyPreview || "••••••••")}，留空则保持不变` : "仅保存在本机 SQLite"
+            }" autocomplete="off" value="${esc(form.apiKey || "")}" />
+          </div>
+
+          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px">
+            <div class="field-group">
+              <label class="field-label" for="set-max-tokens">Max Tokens</label>
+              <input id="set-max-tokens" class="input mono" type="number" min="256" max="200000" value="${esc(String(form.maxTokens || 4096))}" />
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="set-temperature">Temperature</label>
+              <input id="set-temperature" class="input mono" type="number" step="0.1" min="0" max="2" placeholder="默认" value="${
+                form.temperature === null || form.temperature === undefined ? "" : esc(String(form.temperature))
+              }" />
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="set-timeout">超时 (ms)</label>
+              <input id="set-timeout" class="input mono" type="number" min="5000" max="600000" value="${esc(String(form.timeoutMs || 90000))}" />
+            </div>
+          </div>
+
+          <label class="source-check-row" style="margin-bottom:10px">
+            <input type="checkbox" id="set-model-vision" ${form.supportsVision ? "checked" : ""} />
+            支持视觉读图（用于扫描页与板书公式解析）
+          </label>
+
+          <div class="toolbar-group">
+            <button type="button" class="btn btn-primary btn-sm" data-save-model>${isCreating ? "保存并添加到列表" : "保存修改"}</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-test-model>测试连通性</button>
+            ${isCreating ? `<button type="button" class="btn btn-ghost btn-sm" data-cancel-model>取消</button>` : ""}
+          </div>
+        </div>`
+      : `<div class="empty-state">
+          <span class="empty-icon">${ICONS.sparkles}</span>
+          <strong>还没有配置模型</strong>
+          <span>添加一个 OpenAI 或 Anthropic 协议的模型，才能生成对齐笔记与复习问答。</span>
+          <button type="button" class="btn btn-primary btn-sm" data-add-model>+ 添加模型</button>
+        </div>`;
+
+    return `
+      <div class="settings-grid">
+        <div class="card settings-card">
+          <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px">
+            <div>
+              <h3 class="settings-card-title">模型列表（可添加多个）</h3>
+              <p class="settings-card-desc">仅支持两种标准协议：<strong>OpenAI 协议</strong>与 <strong>Anthropic 协议</strong>。所有 Key 只保存在本机。</p>
+            </div>
+            <button type="button" class="btn btn-primary btn-xs" data-add-model style="flex-shrink:0">+ 添加模型</button>
+          </div>
+
+          <div class="model-provider-list">
+            ${
+              models.length
+                ? models
+                    .map(
+                      (model) => `
+              <button type="button" class="model-provider-item ${
+                state.editingModelId === model.id || (!state.editingModelId && currentModelForm() === model) ? "is-active" : ""
+              }" data-select-model="${esc(model.id)}">
+                <div class="model-provider-main">
+                  <div class="model-provider-title">
+                    <span>${esc(model.name || model.model)}</span>
+                    <span class="badge ${model.protocol === "anthropic" ? "badge-amber" : "badge-blue"}">${protocolLabel(model.protocol)}</span>
+                    ${model.supportsVision ? '<span class="badge badge-emerald">视觉</span>' : ""}
+                    ${model.enabled === false ? '<span class="badge badge-neutral">已停用</span>' : ""}
+                  </div>
+                  <div class="model-provider-meta mono">${esc(model.model)} · ${esc(model.baseUrl)}</div>
+                </div>
+                <span class="model-provider-status">${esc(
+                  model.lastStatus || (model.hasApiKey ? "已保存 Key" : "未填写 Key")
+                )}</span>
+              </button>`
+                    )
+                    .join("")
+                : `<div class="timetable-empty-note">还没有模型。点击右上角「+ 添加模型」。</div>`
+            }
+          </div>
+
+          ${editor}
+        </div>
+
+        <div class="card settings-card">
+          <h3 class="settings-card-title">按场景绑定模型</h3>
+          <p class="settings-card-desc">从左侧已添加的模型中选择；不同场景可以混用两种协议。当前共 ${models.length} 个模型。</p>
+
+          <div class="field-group">
+            <label class="field-label" for="bind-align">PPT × ASR 对齐与作业提取</label>
+            <select id="bind-align" class="select mono" data-bind-role="align" ${models.length ? "" : "disabled"}>
+              ${models
+                .map((model) => `<option value="${esc(model.id)}" ${bindings.align === model.id ? "selected" : ""}>${esc(modelOptionLabel(model))}</option>`)
+                .join("")}
+            </select>
+          </div>
+
+          <div class="field-group">
+            <label class="field-label" for="bind-copilot">AI 复习私教</label>
+            <select id="bind-copilot" class="select mono" data-bind-role="copilot" ${models.length ? "" : "disabled"}>
+              ${models
+                .map((model) => `<option value="${esc(model.id)}" ${bindings.copilot === model.id ? "selected" : ""}>${esc(modelOptionLabel(model))}</option>`)
+                .join("")}
+            </select>
+          </div>
+
+          <div class="field-group">
+            <label class="field-label" for="bind-vision">视觉读图（可选）</label>
+            <select id="bind-vision" class="select mono" data-bind-role="vision" ${models.length ? "" : "disabled"}>
+              <option value="" ${!bindings.vision ? "selected" : ""}>仅使用本地 OCR（不调用视觉模型）</option>
+              ${(visionModels.length ? visionModels : models)
+                .map((model) => `<option value="${esc(model.id)}" ${bindings.vision === model.id ? "selected" : ""}>${esc(modelOptionLabel(model))}</option>`)
+                .join("")}
+            </select>
+            <div class="field-hint">${
+              visionModels.length ? `左侧已勾选「支持视觉读图」的模型有 ${visionModels.length} 个。` : "暂无勾选「支持视觉读图」的模型。"
+            }</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card settings-card">
+        <h3 class="settings-card-title">可插拔解析器</h3>
+        <p class="settings-card-desc">控制本机如何解析 PPTX、PDF、ASR 字幕与扫描件。启用/停用会立即保存。</p>
+        <div>
+          ${
+            state.parsers.length
+              ? state.parsers
+                  .map(
+                    (parser) => `
+            <div class="setting-row">
+              <div>
+                <div class="setting-row-title">${esc(parser.name || parser.id)} <span class="badge badge-neutral mono">${esc(parser.type || "")}</span></div>
+                <div class="setting-row-sub">优先级 ${esc(String(parser.priority || 100))} · 扩展名 ${esc(asArray(parser.extensions).join(" ") || "—")}</div>
+              </div>
+              <label class="switch">
+                <input type="checkbox" data-toggle-parser="${esc(parser.id)}" ${parser.enabled ? "checked" : ""} />
+                <span class="switch-track"></span>
+              </label>
+            </div>
+            ${
+              parser.type === "http-webhook"
+                ? `<div class="field-group" style="padding:0 0 10px">
+                    <label class="field-label" for="parser-url-${esc(parser.id)}">Webhook Endpoint URL</label>
+                    <div style="display:flex;gap:8px">
+                      <input id="parser-url-${esc(parser.id)}" class="input mono" data-parser-url="${esc(parser.id)}" placeholder="http://127.0.0.1:8080/parse" value="${esc(
+                        (parser.config && parser.config.url) || ""
+                      )}" />
+                      <button type="button" class="btn btn-secondary btn-sm" data-save-parser="${esc(parser.id)}">保存</button>
+                    </div>
+                  </div>`
+                : ""
+            }`
+                  )
+                  .join("")
+              : `<div class="timetable-empty-note">解析器列表为空，服务端将使用内置默认配置。</div>`
+          }
+        </div>
+      </div>`;
+  };
+
+  const renderSettingsStorage = () => {
+    const settings = state.settings;
+    const stats = state.indexStats || {};
+    return `
+      <div class="settings-grid">
+        <div class="card settings-card">
+          <h3 class="settings-card-title">界面主题与默认笔记风格</h3>
+          <p class="settings-card-desc">主题只影响本机浏览器显示，不会改变导出的 Markdown 内容。</p>
+
+          <div class="field-group">
+            <div class="field-label">界面主题</div>
+            <div class="theme-switcher" role="group" aria-label="主题切换">
+              ${[
+                { value: "light", label: "浅色" },
+                { value: "eyecare", label: "护眼" },
+                { value: "dark", label: "暗黑" }
+              ]
+                .map(
+                  (theme) =>
+                    `<button type="button" class="theme-btn ${state.theme === theme.value ? "is-active" : ""}" data-theme-value="${theme.value}">${theme.label}</button>`
+                )
+                .join("")}
+            </div>
+          </div>
+
+          <div class="field-group">
+            <label class="field-label" for="set-default-template">默认笔记风格</label>
+            <select id="set-default-template" class="select" data-default-note-style>
+              <option value="detailed" ${settings.defaultNoteStyle === "detailed" ? "selected" : ""}>逐页精讲（PPT + ASR + 原文引用）</option>
+              <option value="exam" ${settings.defaultNoteStyle === "exam" ? "selected" : ""}>考前冲刺（公式、考点与易错点）</option>
+              <option value="outline" ${settings.defaultNoteStyle === "outline" ? "selected" : ""}>精简大纲（课前 / 考前速览）</option>
+            </select>
+          </div>
+
+          <div class="setting-row" style="padding:6px 0">
+            <div>
+              <div class="setting-row-title">生成笔记后自动写入 Obsidian Vault</div>
+              <div class="setting-row-sub">每份笔记落盘为带双向链接的 Markdown</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="toggle-obsidian-sync" ${settings.obsidianSync ? "checked" : ""} />
+              <span class="switch-track"></span>
+            </label>
+          </div>
+
+          <div class="field-group">
+            <label class="field-label" for="set-obsidian-dir">Obsidian Vault 目录</label>
+            <input id="set-obsidian-dir" class="input mono" placeholder="/Users/you/Documents/Obsidian/Study-Vault" value="${esc(
+              settings.obsidianDir || ""
+            )}" />
+          </div>
+
+          <div class="toolbar-group">
+            <button type="button" class="btn btn-primary btn-sm" data-export-obsidian>${ICONS.download} 立即导出到 Obsidian Vault</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-save-storage>保存设置</button>
+          </div>
+        </div>
+
+        <div class="card settings-card">
+          <h3 class="settings-card-title">本地索引与数据</h3>
+          <p class="settings-card-desc">所有课程数据、课件原件与索引都保存在本机 data/ 目录。</p>
+          <dl class="drawer-kv" style="grid-template-columns:110px 1fr;font-size:13px">
+            <dt>课程</dt><dd>${state.courses.length}</dd>
+            <dt>课次</dt><dd>${allLessons().length}</dd>
+            <dt>作业</dt><dd>${state.assignments.length}</dd>
+            <dt>索引文档</dt><dd>${esc(String(stats.documents || stats.docs || stats.total || "—"))}</dd>
+            <dt>索引片段</dt><dd>${esc(String(stats.chunks || stats.passages || "—"))}</dd>
+          </dl>
+
+          <div class="field-group" style="border-top:1px solid var(--border-subtle);padding-top:12px">
+            <label class="field-label" for="export-course-select">导出单门课 Markdown 汇总</label>
+            <select id="export-course-select" class="select">
+              ${state.courses
+                .map((course) => `<option value="${esc(course.id)}">${esc(course.name)}</option>`)
+                .join("") || '<option value="">暂无课程</option>'}
+            </select>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" data-export-course-md ${state.courses.length ? "" : "disabled"}>
+            ${ICONS.download} 导出该课程 Markdown
+          </button>
+
+          <div style="border-top:1px solid var(--border-subtle);padding-top:12px;margin-top:12px" class="toolbar-group">
+            <button type="button" class="btn btn-secondary btn-sm" data-demo-seed>加载虚构示例</button>
+            <button type="button" class="btn btn-ghost btn-sm danger-text" data-demo-clear>清除演示数据</button>
+          </div>
+        </div>
+      </div>`;
+  };
+
+  const renderSettings = () => {
+    const tabs = [
+      { id: "account", label: "浙大账号与同步" },
+      { id: "models", label: "AI 模型与解析器" },
+      { id: "storage", label: "本地存储与导出" }
+    ];
+    let body = "";
+    if (state.settingsTab === "account") body = renderSettingsAccount();
+    else if (state.settingsTab === "models") body = renderSettingsModels();
+    else body = renderSettingsStorage();
+
+    return `
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">同步中心与设置</h1>
+          <p class="page-subtitle">管理浙大账号、AI 模型与解析器、本地存储和导出。所有凭证只保存在本机。</p>
+        </div>
+      </div>
+      <div class="underline-tabs">
+        ${tabs
+          .map(
+            (tab) =>
+              `<button type="button" class="underline-tab ${state.settingsTab === tab.id ? "is-active" : ""}" data-settings-tab="${tab.id}">${tab.label}</button>`
+          )
+          .join("")}
+      </div>
+      ${body}`;
+  };
+
+  /* ========================================================================
+     Onboarding, CAPTCHA, and task modals
+     ======================================================================== */
+  const captureOnboardForm = () => {
+    const identity = state.onboarding.identityType;
+    const studentId = document.getElementById("ob-student-id");
+    const password = document.getElementById("ob-password");
+    const protocol = document.querySelector("[data-ob-protocol].is-active");
+    const baseUrl = document.getElementById("ob-base-url");
+    const model = document.getElementById("ob-model");
+    const apiKey = document.getElementById("ob-api-key");
+    state.onboarding.draft = {
+      identityType: identity,
+      studentId: studentId ? studentId.value : state.onboarding.draft && state.onboarding.draft.studentId,
+      password: password ? password.value : state.onboarding.draft && state.onboarding.draft.password,
+      protocol: protocol ? protocol.dataset.obProtocol : (state.onboarding.draft && state.onboarding.draft.protocol) || "openai",
+      baseUrl: baseUrl ? baseUrl.value : state.onboarding.draft && state.onboarding.draft.baseUrl,
+      model: model ? model.value : state.onboarding.draft && state.onboarding.draft.model,
+      apiKey: apiKey ? apiKey.value : state.onboarding.draft && state.onboarding.draft.apiKey
+    };
+  };
+
+  const renderOnboarding = () => {
+    const ob = state.onboarding;
+    if (!ob.open) {
+      closeModal(false);
+      return;
+    }
+    const draft = ob.draft || {};
+    const settings = state.settings;
+    const step = ob.step;
+    const steps = `
+      <div class="wizard-steps" style="margin-bottom:8px">
+        <span class="wizard-step-pill ${step === 1 ? "is-active" : step > 1 ? "is-done" : ""}">${step > 1 ? "✓ " : ""}1. 连接浙大统一认证</span>
+        <span class="wizard-step-pill ${step === 2 ? "is-active" : ""}">2. 配置首个 AI 模型</span>
+      </div>`;
+
+    if (step === 1) {
+      openModal(`
+        <div class="modal-card">
+          <div class="modal-header">
+            <div>
+              ${steps}
+              <h2 class="modal-title">连接浙大统一身份认证</h2>
+              <p class="modal-subtitle">账号密码只用于直接登录学校系统，并加密保存在本机，不经过任何第三方服务器。</p>
+            </div>
+            <button type="button" class="icon-btn" data-close-onboarding aria-label="关闭">✕</button>
+          </div>
+          <div class="modal-body">
+            <div class="privacy-callout">
+              <span class="privacy-callout-icon">${ICONS.shield}</span>
+              <div><strong>本机运行：</strong>同步在本机 Node 服务中完成；课件、录音转写与笔记都只写入本地 SQLite。</div>
+            </div>
+
+            <div class="field-group">
+              <div class="field-label">学生身份（决定教务课表接口）</div>
+              <div class="pill-tabs" style="width:fit-content">
+                <button type="button" class="pill-tab ${ob.identityType === "zdbk" ? "" : "is-active"}" data-ob-identity="yjsy">研究生 (yjsy)</button>
+                <button type="button" class="pill-tab ${ob.identityType === "zdbk" ? "is-active" : ""}" data-ob-identity="zdbk">本科生 (zdbk)</button>
+              </div>
+            </div>
+
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+              <div class="field-group">
+                <label class="field-label" for="ob-student-id">统一身份认证学号</label>
+                <input id="ob-student-id" class="input mono" placeholder="如 22500001" autocomplete="username" value="${esc(draft.studentId || "")}" data-autofocus />
+              </div>
+              <div class="field-group">
+                <label class="field-label" for="ob-password">统一认证密码</label>
+                <input id="ob-password" type="password" class="input mono" placeholder="仅本机加密保存" autocomplete="current-password" value="${esc(
+                  draft.password || ""
+                )}" />
+              </div>
+            </div>
+
+            <div class="field-group">
+              <div class="field-label">需要同步的数据源</div>
+              <div style="display:flex;gap:14px;flex-wrap:wrap;padding:6px 0">
+                <label class="source-check-row"><input type="checkbox" data-ob-src="jw" ${ob.sources.jw ? "checked" : ""}/> 教务课表</label>
+                <label class="source-check-row"><input type="checkbox" data-ob-src="zhiyun" ${ob.sources.zhiyun ? "checked" : ""}/> 智云课堂 PPT & ASR</label>
+                <label class="source-check-row"><input type="checkbox" data-ob-src="courses" ${ob.sources.courses ? "checked" : ""}/> 学在浙大作业</label>
+              </div>
+            </div>
+
+            ${
+              ob.status
+                ? `<div style="font-size:12.5px;font-weight:600;color:${
+                    ob.statusKind === "error" ? "var(--rose)" : "var(--emerald)"
+                  };padding:8px 10px;background:var(--bg-subtle);border-radius:8px">${esc(ob.status)}</div>`
+                : ""
+            }
+
+            <div class="toolbar-group" style="padding-top:4px">
+              <button type="button" class="btn btn-secondary btn-sm" data-ob-test ${ob.busy ? "disabled" : ""}>${
+                ob.busy ? '<span class="spinner"></span> 测试中…' : "测试连接"
+              }</button>
+              <button type="button" class="btn btn-ghost btn-sm" data-demo-seed>${ob.demoBusy ? '<span class="spinner"></span> 正在载入…' : "先加载虚构示例体验"}</button>
+            </div>
+          </div>
+          <div class="modal-footer">
+            <button type="button" class="btn btn-ghost" data-close-onboarding>稍后配置</button>
+            <button type="button" class="btn btn-primary" data-ob-step="2">下一步：配置 AI 模型 ${ICONS.arrowRight}</button>
+          </div>
+        </div>`);
+      return;
+    }
+
+    const models = state.models;
+    const form = {
+      protocol: draft.protocol || (models[0] && models[0].protocol) || "openai",
+      baseUrl: draft.baseUrl !== undefined ? draft.baseUrl : models[0] ? models[0].baseUrl : "",
+      model: draft.model !== undefined ? draft.model : models[0] ? models[0].model : "",
+      apiKey: draft.apiKey !== undefined ? draft.apiKey : ""
+    };
+    openModal(`
+      <div class="modal-card">
+        <div class="modal-header">
+          <div>
+            ${steps}
+            <h2 class="modal-title">配置首个 AI 模型</h2>
+            <p class="modal-subtitle">支持 OpenAI 与 Anthropic 两种标准协议；之后可在「设置」里添加多个模型并按场景分配。</p>
+          </div>
+          <button type="button" class="icon-btn" data-close-onboarding aria-label="关闭">✕</button>
+        </div>
+        <div class="modal-body">
+          ${
+            models.length
+              ? `<div class="privacy-callout"><span class="privacy-callout-icon">${ICONS.check}</span><div>已有 ${models.length} 个模型配置。你可以直接沿用并开始首次同步，或在这里补充新的模型。</div></div>`
+              : ""
+          }
+
+          <div class="field-group">
+            <div class="field-label">接口协议</div>
+            <div class="pill-tabs" style="width:fit-content">
+              <button type="button" class="pill-tab ${form.protocol === "openai" ? "is-active" : ""}" data-ob-protocol="openai">OpenAI 协议 (/v1/chat/completions)</button>
+              <button type="button" class="pill-tab ${form.protocol === "anthropic" ? "is-active" : ""}" data-ob-protocol="anthropic">Anthropic 协议 (/v1/messages)</button>
+            </div>
+            <div class="field-hint">${
+              form.protocol === "anthropic"
+                ? "适用于 Claude 官方与所有兼容 Anthropic Messages 协议的服务。"
+                : "适用于 DeepSeek、OpenAI、通义千问、OpenRouter、本地 Ollama 等 OpenAI 兼容接口。"
+            }</div>
+          </div>
+
+          <div style="display:grid;grid-template-columns:1.25fr 1fr;gap:12px">
+            <div class="field-group">
+              <label class="field-label" for="ob-base-url">Base URL</label>
+              <input id="ob-base-url" class="input mono" placeholder="${
+                form.protocol === "anthropic" ? "https://api.anthropic.com" : "https://api.openai.com/v1"
+              }" value="${esc(form.baseUrl || "")}" />
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="ob-model">Model ID</label>
+              <input id="ob-model" class="input mono" placeholder="${
+                form.protocol === "anthropic" ? "claude-sonnet-4-5" : "deepseek-chat"
+              }" value="${esc(form.model || "")}" />
+            </div>
+          </div>
+
+          <div class="field-group">
+            <label class="field-label" for="ob-api-key">API Key</label>
+            <div style="display:flex;gap:8px;align-items:center">
+              <input id="ob-api-key" type="password" class="input mono" placeholder="仅保存在本机 SQLite，不上传云端" autocomplete="off" value="${esc(
+                form.apiKey || ""
+              )}" />
+              <button type="button" class="btn btn-secondary btn-sm" data-ob-test-model ${ob.busy ? "disabled" : ""}>${
+                ob.busy ? '<span class="spinner"></span> 测试中…' : "测试连通性"
+              }</button>
+            </div>
+            ${ob.modelStatus ? `<div style="font-size:12.5px;font-weight:600;color:${ob.modelStatusKind === "error" ? "var(--rose)" : "var(--emerald)"}">${esc(ob.modelStatus)}</div>` : ""}
+          </div>
+
+          ${
+            ob.status
+              ? `<div style="font-size:12.5px;font-weight:600;color:${ob.statusKind === "error" ? "var(--rose)" : "var(--emerald)"}">${esc(ob.status)}</div>`
+              : ""
+          }
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-ob-step="1">${ICONS.arrowLeft} 上一步</button>
+          <button type="button" class="btn btn-primary" data-ob-finish ${ob.busy ? "disabled" : ""}>${
+            ob.busy ? '<span class="spinner"></span> 处理中…' : `保存并开始首次同步 ${ICONS.arrowRight}`
+          }</button>
+        </div>
+      </div>`);
+  };
+
+  const openCaptcha = (pending, payload = {}) => {
+    state.captcha = {
+      open: true,
+      pending,
+      execution: payload.execution || "",
+      image: payload.captchaImageBase64 || payload.image || "",
+      error: payload.error || "",
+      creds: payload.creds || state.captcha.creds || null,
+      busy: false
+    };
+    openModal(
+      `<div class="modal-card" style="max-width:440px">
+        <div class="modal-header">
+          <div>
+            <h2 class="modal-title">完成学校验证码</h2>
+            <p class="modal-subtitle">浙大统一认证要求输入图形验证码后继续，验证码只在本机提交。</p>
+          </div>
+          <button type="button" class="icon-btn" data-close-captcha aria-label="关闭">✕</button>
+        </div>
+        <div class="modal-body">
+          ${
+            state.captcha.image
+              ? `<img class="captcha-image" alt="图形验证码" src="${
+                  String(state.captcha.image).startsWith("data:") ? esc(state.captcha.image) : `data:image/png;base64,${esc(state.captcha.image)}`
+                }" />`
+              : `<div class="timetable-empty-note">学校系统要求二次验证，请按页面提示输入验证码。</div>`
+          }
+          <div class="field-group">
+            <label class="field-label" for="captcha-input">验证码</label>
+            <input id="captcha-input" class="input mono" placeholder="输入图中的字符" autocomplete="off" data-autofocus />
+          </div>
+          ${
+            state.captcha.error
+              ? `<div style="font-size:12.5px;color:var(--rose);font-weight:600">${esc(state.captcha.error)}</div>`
+              : ""
+          }
+          <div class="field-hint">提交后会使用相同 execution 令牌继续登录；若再次失败，请重新点击「立即同步」或「测试登录」获取新验证码。</div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-close-captcha>取消</button>
+          <button type="button" class="btn btn-primary" data-captcha-submit ${state.captcha.busy ? "disabled" : ""}>${
+            state.captcha.busy ? '<span class="spinner"></span> 提交中…' : "提交验证码"
+          }</button>
+        </div>
+      </div>`,
+      { nested: true }
+    );
+  };
+
+  const closeCaptcha = () => {
+    state.captcha.open = false;
+    closeModal(true);
+  };
+
+  const readModelEditor = () => {
+    const value = (id) => {
+      const el = document.getElementById(id);
+      return el ? el.value : "";
+    };
+    const checked = (id) => {
+      const el = document.getElementById(id);
+      return el ? Boolean(el.checked) : false;
+    };
+    const base = currentModelForm() || {};
+    return {
+      ...base,
+      name: value("set-model-name").trim(),
+      protocol: (document.querySelector("[data-model-protocol].is-active") || {}).dataset
+        ? document.querySelector("[data-model-protocol].is-active").dataset.modelProtocol
+        : base.protocol || "openai",
+      baseUrl: value("set-base-url").trim(),
+      model: value("set-model").trim(),
+      apiKey: value("set-api-key"),
+      maxTokens: Number(value("set-max-tokens")) || 4096,
+      temperature: value("set-temperature") === "" ? null : Number(value("set-temperature")),
+      timeoutMs: Number(value("set-timeout")) || 90000,
+      supportsVision: checked("set-model-vision")
+    };
+  };
+
+  const saveModelFromEditor = async () => {
+    const form = readModelEditor();
+    if (!form.model) {
+      toast("请填写 Model ID", "warn");
+      return;
+    }
+    if (!form.baseUrl) {
+      toast("请填写 Base URL", "warn");
+      return;
+    }
+    const payload = {
+      name: form.name || form.model,
+      protocol: form.protocol === "anthropic" ? "anthropic" : "openai",
+      baseUrl: form.baseUrl,
+      model: form.model,
+      maxTokens: form.maxTokens,
+      temperature: form.temperature,
+      timeoutMs: form.timeoutMs,
+      supportsVision: Boolean(form.supportsVision),
+      enabled: form.enabled !== false
+    };
+    if (state.editingModelId && state.editingModelId !== "__new__") payload.id = state.editingModelId;
+    if (form.apiKey) payload.apiKey = form.apiKey;
+    else if (!payload.id) {
+      toast("首次添加模型需要填写 API Key", "warn");
+      return;
+    }
+    try {
+      const data = await api("/api/models", { method: "POST", body: payload });
+      state.models = asArray(data.models);
+      state.bindings = data.bindings || state.bindings;
+      const saved = data.model;
+      state.editingModelId = saved && saved.id ? saved.id : state.models[0] ? state.models[0].id : "";
+      state.modelDraft = null;
+      if (saved && saved.id && !state.bindings.copilot) {
+        try {
+          const bound = await api("/api/models/bindings", {
+            method: "PUT",
+            body: { align: saved.id, copilot: saved.id, vision: state.bindings.vision || "" }
+          });
+          state.bindings = bound.bindings || state.bindings;
+        } catch (_) {
+          /* binding can be set manually */
+        }
+      }
+      toast("模型已保存", "success");
+      renderAll({ keepScroll: true });
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  };
+
+  const testModel = async () => {
+    const form = readModelEditor();
+    const isExisting = state.editingModelId && state.editingModelId !== "__new__";
+    try {
+      toast("正在测试连通性…", "info");
+      const payload = isExisting && !form.apiKey ? { modelId: state.editingModelId } : {
+        protocol: form.protocol,
+        baseUrl: form.baseUrl,
+        apiKey: form.apiKey,
+        model: form.model
+      };
+      const data = await api("/api/models/test", { method: "POST", body: payload });
+      if (data.ok) toast(`连通成功：${data.model || form.model} · ${data.latencyMs || "?"}ms`, "success");
+      else toast(`测试失败：${data.error || "未知错误"}`, "error");
+      await loadBootstrap();
+      renderAll({ keepScroll: true });
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  };
+
+  /* ---------- Modals for create/edit tasks ---------- */
+  const openAddCourse = () => {
+    openModal(`
+      <div class="modal-card" style="max-width:560px">
+        <div class="modal-header">
+          <div>
+            <h2 class="modal-title">新建课程</h2>
+            <p class="modal-subtitle">手动创建的课程不会与教务系统同步，可作为本地补充。</p>
+          </div>
+          <button type="button" class="icon-btn" data-close-modal aria-label="关闭">✕</button>
+        </div>
+        <div class="modal-body">
+          <div class="field-group">
+            <label class="field-label" for="new-course-name">课程名称 *</label>
+            <input id="new-course-name" class="input" placeholder="课程名" data-autofocus />
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+            <div class="field-group">
+              <label class="field-label" for="new-course-teacher">授课教师</label>
+              <input id="new-course-teacher" class="input" placeholder="教师姓名" />
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="new-course-code">课程代码</label>
+              <input id="new-course-code" class="input mono" placeholder="如 00000000" />
+            </div>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+            <div class="field-group">
+              <label class="field-label" for="new-course-semester">学期</label>
+              <input id="new-course-semester" class="input" placeholder="如 2026-秋冬" />
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="new-course-location">上课地点</label>
+              <input id="new-course-location" class="input" placeholder="教室或校区" />
+            </div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-close-modal>取消</button>
+          <button type="button" class="btn btn-primary" data-create-course>创建课程</button>
+        </div>
+      </div>`);
+  };
+
+  const openAddHomework = (courseId) => {
+    const courseOptions = state.courses
+      .map((course) => `<option value="${esc(course.id)}" ${course.id === courseId ? "selected" : ""}>${esc(course.name)}</option>`)
+      .join("");
+    openModal(`
+      <div class="modal-card" style="max-width:620px">
+        <div class="modal-header">
+          <div>
+            <h2 class="modal-title">添加作业</h2>
+            <p class="modal-subtitle">手动添加的作业与学在浙大、课堂口头提取的作业一起进入 DDL 雷达。</p>
+          </div>
+          <button type="button" class="icon-btn" data-close-modal aria-label="关闭">✕</button>
+        </div>
+        <div class="modal-body">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+            <div class="field-group">
+              <label class="field-label" for="new-hw-course">所属课程 *</label>
+              <select id="new-hw-course" class="select" ${state.courses.length ? "" : "disabled"}>${courseOptions || '<option value="">暂无课程</option>'}</select>
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="new-hw-lesson">关联课次（可选）</label>
+              <select id="new-hw-lesson" class="select"><option value="">不关联具体课次</option></select>
+            </div>
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="new-hw-title">作业标题 *</label>
+            <input id="new-hw-title" class="input" placeholder="如 课后习题第 3 章" data-autofocus />
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="new-hw-desc">要求原文</label>
+            <textarea id="new-hw-desc" class="input" rows="4" placeholder="按老师原话记录要求，不要改写条件与截止时间"></textarea>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+            <div class="field-group">
+              <label class="field-label" for="new-hw-due-date">截止日期</label>
+              <input id="new-hw-due-date" class="input mono" type="date" />
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="new-hw-due-time">截止时刻</label>
+              <input id="new-hw-due-time" class="input mono" type="time" />
+            </div>
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="new-hw-submit">提交方式</label>
+            <input id="new-hw-submit" class="input" placeholder="如 学在浙大在线提交 PDF" />
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-close-modal>取消</button>
+          <button type="button" class="btn btn-primary" data-create-hw>保存作业</button>
+        </div>
+      </div>`);
+    fillLessonSelect("new-hw-course", "new-hw-lesson", true).catch(() => {});
+  };
+
+  const fillLessonSelect = async (courseSelectId, lessonSelectId, includeEmpty) => {
+    const courseSelect = document.getElementById(courseSelectId);
+    const lessonSelect = document.getElementById(lessonSelectId);
+    if (!courseSelect || !lessonSelect) return;
+    const courseId = courseSelect.value;
+    lessonSelect.innerHTML = includeEmpty ? '<option value="">不关联具体课次</option>' : "";
+    if (!courseId) return;
+    try {
+      const detail = await ensureCourse(courseId);
+      for (const lesson of asArray(detail.lessons)) {
+        const option = document.createElement("option");
+        option.value = lesson.id;
+        option.textContent = `第 ${pick(lesson, "indexNum", "index_num") || ""} 讲 · ${lesson.title || ""}${lesson.date ? ` (${lesson.date})` : ""}`;
+        lessonSelect.appendChild(option);
+      }
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  };
+
+  const openUpload = async (presetCourseId) => {
+    if (!state.courses.length) {
+      toast("请先同步或新建一门课程", "warn");
+      return;
+    }
+    state.upload = {
+      courseId: presetCourseId || state.activeCourseId || state.courses[0].id,
+      lessonId: "",
+      autoAlign: true,
+      files: [],
+      busy: false
+    };
+    await ensureCourse(state.upload.courseId).catch(() => {});
+    renderUploadModal();
+  };
+
+  const renderUploadModal = () => {
+    const courseOptions = state.courses
+      .map((course) => `<option value="${esc(course.id)}" ${course.id === state.upload.courseId ? "selected" : ""}>${esc(course.name)}</option>`)
+      .join("");
+    const detail = state.details.get(state.upload.courseId);
+    const lessonOptions = asArray(detail && detail.lessons)
+      .map(
+        (lesson) =>
+          `<option value="${esc(lesson.id)}" ${lesson.id === state.upload.lessonId ? "selected" : ""}>第 ${esc(pick(lesson, "indexNum", "index_num") || "")} 讲 · ${esc(
+            lesson.title || ""
+          )}${lesson.date ? ` (${esc(lesson.date)})` : ""}</option>`
+      )
+      .join("");
+    openModal(`
+      <div class="modal-card" style="max-width:620px">
+        <div class="modal-header">
+          <div>
+            <h2 class="modal-title">上传本地课件 / ASR</h2>
+            <p class="modal-subtitle">文件只在浏览器读取后发送到本机服务；支持 PPTX、PDF、DOCX、TXT、SRT、VTT 等。</p>
+          </div>
+          <button type="button" class="icon-btn" data-close-modal aria-label="关闭">✕</button>
+        </div>
+        <div class="modal-body">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+            <div class="field-group">
+              <label class="field-label" for="upload-course">课程 *</label>
+              <select id="upload-course" class="select">${courseOptions}</select>
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="upload-lesson">归属课次</label>
+              <select id="upload-lesson" class="select">
+                <option value="">不关联具体课次</option>
+                ${lessonOptions}
+              </select>
+            </div>
+          </div>
+
+          <div class="dropzone" id="upload-dropzone" style="position:relative">
+            <div style="font-weight:600;color:var(--ink-primary);margin-bottom:4px">点击选择文件，或拖拽到这里</div>
+            <div style="font-size:12px;color:var(--ink-muted)">可一次选择多个文件；单个文件建议不超过 30 MB</div>
+            <input id="upload-files" type="file" multiple style="position:absolute;inset:0;opacity:0;cursor:pointer" />
+          </div>
+          <div id="upload-file-list" class="timetable-empty-note" style="margin-top:8px">尚未选择文件</div>
+
+          <label class="source-check-row" style="margin-top:10px">
+            <input type="checkbox" id="upload-auto-align" ${state.upload.autoAlign ? "checked" : ""} />
+            上传后自动生成 PPT × ASR 对齐笔记（需要已绑定模型）
+          </label>
+          <div class="field-hint">上传会覆盖同名同课次的资料版本；原始文件保存在本机 data/ 目录。</div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-close-modal>取消</button>
+          <button type="button" class="btn btn-primary" data-submit-upload ${state.upload.busy ? "disabled" : ""}>${
+            state.upload.busy ? '<span class="spinner"></span> 上传中…' : "开始上传"
+          }</button>
+        </div>
+      </div>`);
+
+    const input = document.getElementById("upload-files");
+    const zone = document.getElementById("upload-dropzone");
+    const list = document.getElementById("upload-file-list");
+    const updateList = () => {
+      if (!list) return;
+      list.innerHTML = state.upload.files.length
+        ? state.upload.files.map((file) => `<div>${esc(file.name)} · ${esc(fmtBytes(file.size))}</div>`).join("")
+        : "尚未选择文件";
+    };
+    if (input) {
+      input.addEventListener("change", () => {
+        state.upload.files = Array.from(input.files || []);
+        updateList();
+      });
+    }
+    if (zone) {
+      zone.addEventListener("dragover", (event) => {
+        event.preventDefault();
+        zone.classList.add("is-dragover");
+      });
+      zone.addEventListener("dragleave", () => zone.classList.remove("is-dragover"));
+      zone.addEventListener("drop", (event) => {
+        event.preventDefault();
+        zone.classList.remove("is-dragover");
+        state.upload.files = Array.from(event.dataTransfer.files || []);
+        updateList();
+      });
+    }
+    const courseSelect = document.getElementById("upload-course");
+    if (courseSelect) {
+      courseSelect.addEventListener("change", async () => {
+        state.upload.courseId = courseSelect.value;
+        state.upload.lessonId = "";
+        await ensureCourse(state.upload.courseId).catch(() => {});
+        const refreshed = state.details.get(state.upload.courseId);
+        const lessonSelect = document.getElementById("upload-lesson");
+        if (lessonSelect) {
+          lessonSelect.innerHTML =
+            '<option value="">不关联具体课次</option>' +
+            asArray(refreshed && refreshed.lessons)
+              .map(
+                (lesson) =>
+                  `<option value="${esc(lesson.id)}">第 ${esc(pick(lesson, "indexNum", "index_num") || "")} 讲 · ${esc(lesson.title || "")}</option>`
+              )
+              .join("");
+        }
+      });
+    }
+    const lessonSelect = document.getElementById("upload-lesson");
+    if (lessonSelect) lessonSelect.addEventListener("change", () => (state.upload.lessonId = lessonSelect.value));
+    const autoAlign = document.getElementById("upload-auto-align");
+    if (autoAlign) autoAlign.addEventListener("change", () => (state.upload.autoAlign = autoAlign.checked));
+  };
+
+  const submitUpload = async () => {
+    const courseId = state.upload.courseId;
+    const files = state.upload.files;
+    if (!courseId || !files.length) {
+      toast("请选择课程与至少一个文件", "warn");
+      return;
+    }
+    state.upload.busy = true;
+    const button = document.querySelector("[data-submit-upload]");
+    if (button) {
+      button.disabled = true;
+      button.innerHTML = '<span class="spinner"></span> 上传中…';
+    }
+    let uploaded = 0;
+    try {
+      for (const file of files) {
+        const contentBase64 = await readFileAsBase64(file);
+        await api(`/api/courses/${encodeURIComponent(courseId)}/materials`, {
+          method: "POST",
+          body: {
+            lessonId: state.upload.lessonId || undefined,
+            name: file.name,
+            mimeType: file.type || "application/octet-stream",
+            contentBase64,
+            autoAlign: Boolean(state.upload.autoAlign)
+          }
+        });
+        uploaded += 1;
+      }
+      toast(`已上传 ${uploaded} 个文件${state.upload.autoAlign ? "，正在后台解析与对齐" : ""}`, "success");
+      closeModal(false);
+      await loadCourseDetail(courseId, { force: true });
+      await refreshAssignments();
+      state.upload.busy = false;
+      state.upload.files = [];
+      renderAll({ keepScroll: true });
+    } catch (err) {
+      state.upload.busy = false;
+      toast(err.message, "error");
+      if (button) {
+        button.disabled = false;
+        button.textContent = "开始上传";
+      }
+    }
+  };
+
+  const openMarkdownPreview = async (kind, id) => {
+    try {
+      const data = kind === "lesson" ? await api(`/api/lessons/${encodeURIComponent(id)}/markdown`) : await api(`/api/courses/${encodeURIComponent(id)}/markdown`);
+      const filename = data.filename || "notes.md";
+      const markdown = data.markdown || "";
+      openModal(`
+        <div class="modal-card modal-card-wide">
+          <div class="modal-header">
+            <div>
+              <h2 class="modal-title">${esc(filename)}</h2>
+              <p class="modal-subtitle">导出的 Markdown 不含学号、密码与 API Key，可直接分享给同学或放入 Obsidian。</p>
+            </div>
+            <button type="button" class="icon-btn" data-close-modal aria-label="关闭">✕</button>
+          </div>
+          <div class="modal-body">
+            <div class="modal-scroll">
+              <div class="md-body">${renderMarkdown(markdown)}</div>
+            </div>
+          </div>
+          <div class="modal-footer">
+            <button type="button" class="btn btn-secondary" data-copy-markdown>${ICONS.copy} 复制全文</button>
+            <button type="button" class="btn btn-primary" data-download-markdown="${esc(filename)}">${ICONS.download} 下载 .md</button>
+          </div>
+        </div>`);
+      state.markdownPreview = { filename, markdown };
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  };
+
+  const alignLesson = async (lessonId) => {
+    if (!lessonId || state.aligning) return;
+    if (!state.models.length) {
+      toast("请先在设置中配置 AI 模型", "warn");
+      return;
+    }
+    state.aligning = true;
+    renderAll({ keepScroll: true });
+    toast("正在调用模型生成 PPT × ASR 对齐笔记…", "info");
+    try {
+      const data = await api(`/api/lessons/${encodeURIComponent(lessonId)}/align`, {
+        method: "POST",
+        body: { style: state.noteStyle }
+      });
+      const lesson = data.lesson || (await api(`/api/lessons/${encodeURIComponent(lessonId)}`)).lesson;
+      state.lessonData = { lesson };
+      await Promise.all([
+        refreshAssignments(),
+        state.activeCourseId ? loadCourseDetail(state.activeCourseId, { force: true }) : Promise.resolve()
+      ]);
+      const assignments = asArray(data.assignments);
+      toast(
+        assignments.length ? `对齐完成，同时提取到 ${assignments.length} 条作业要求` : "对齐笔记已生成",
+        "success"
+      );
+      renderAll({ keepScroll: true });
+    } catch (err) {
+      toast(err.message, "error");
+    } finally {
+      state.aligning = false;
+      renderAll({ keepScroll: true });
+    }
+  };
+
+  /* ========================================================================
+     Sync engine wiring
+     ======================================================================== */
+  const stopSyncPolling = () => {
+    if (state.syncTimer) {
+      clearInterval(state.syncTimer);
+      state.syncTimer = null;
+    }
+  };
+
+  const pollSync = () => {
+    stopSyncPolling();
+    state.syncTimer = setInterval(async () => {
+      try {
+        const data = await api("/api/zju/sync/status");
+        const progress = data.progress || {};
+        state.syncLogs = asArray(data.logs).length ? asArray(data.logs) : state.syncLogs;
+        state.syncProgress = progress;
+        if (progress.status === "challenge_required" || progress.challengeType) {
+          state.syncRunning = false;
+          stopSyncPolling();
+          renderTopbar();
+          openCaptcha("sync", progress);
+          return;
+        }
+        if (!progress.running) {
+          state.syncRunning = false;
+          stopSyncPolling();
+          renderTopbar();
+          if (progress.status === "failed" || progress.status === "partial") {
+            toast(progress.error || progress.detail || "同步未完全成功，请查看同步日志", "warn");
+          } else {
+            toast("同步完成", "success");
+          }
+          try {
+            await refreshAll();
+          } catch (err) {
+            toast(err.message, "error");
+          }
+          return;
+        }
+        renderTopbar();
+        const progressLabel = document.getElementById("sync-progress-label");
+        if (progressLabel) progressLabel.textContent = `${progress.detail || progress.stage || "同步中"} ${progress.percent || 0}%`;
+      } catch (err) {
+        state.syncRunning = false;
+        stopSyncPolling();
+        renderTopbar();
+        toast(err.message, "error");
+      }
+    }, 1200);
+  };
+
+  const startSync = async (options = {}) => {
+    if (state.syncRunning) {
+      toast("同步正在进行中", "info");
+      return;
+    }
+    state.syncRunning = true;
+    state.syncProgress = { running: true, stage: "starting", percent: 0, detail: "准备同步" };
+    renderTopbar();
+    try {
+      const data = await api("/api/zju/sync", {
+        method: "POST",
+        body: {
+          sources: state.settings.sources || {},
+          authcode: options.authcode || "",
+          execution: options.execution || "",
+          autoAlign: state.settings.autoAlignNotes !== false,
+          async: true
+        }
+      });
+      if (data.status === "challenge_required" || data.challengeType) {
+        state.syncRunning = false;
+        renderTopbar();
+        openCaptcha("sync", data);
+        return;
+      }
+      if (data.ok === false) {
+        throw new Error(data.message || "同步启动失败");
+      }
+      if (data.progress) state.syncProgress = { ...data.progress, running: true };
+      renderTopbar();
+      pollSync();
+    } catch (err) {
+      state.syncRunning = false;
+      renderTopbar();
+      toast(err.message, "error");
+    }
+  };
+
+  /* ========================================================================
+     Demo data
+     ======================================================================== */
+  const seedDemo = async () => {
+    try {
+      state.onboarding.demoBusy = true;
+      const data = await api("/api/demo/seed", { method: "POST", body: {} });
+      state.onboarding.demoBusy = false;
+      state.onboarding.open = false;
+      closeAllModals();
+      const counts = data.counts || {};
+      toast(
+        `已载入虚构演示数据${counts.courses !== undefined ? `：${counts.courses} 门课程` : ""}${counts.assignments !== undefined ? ` / ${counts.assignments} 项作业` : ""}`,
+        "success"
+      );
+      await refreshAll();
+    } catch (err) {
+      state.onboarding.demoBusy = false;
+      toast(err.message, "error");
+    }
+  };
+
+  const clearDemo = async () => {
+    if (!window.confirm("确定移除全部虚构演示数据吗？已同步的真实课程不会被删除。")) return;
+    try {
+      await api("/api/demo/clear", { method: "POST", body: {} });
+      toast("演示数据已清除", "success");
+      await refreshAll();
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  };
+
+  /* ========================================================================
+     Navigation & full render
+     ======================================================================== */
+  const renderWorkspace = (options = {}) => {
+    const workspace = document.getElementById("workspace");
+    if (!workspace) return;
+    const previousScroll = workspace.scrollTop;
+    let html = "";
+    if (!state.booted && state.bootError) {
+      html = `<div class="card empty-state">
+        <span class="empty-icon">${ICONS.alert}</span>
+        <strong>无法连接本地服务</strong>
+        <span>${esc(state.bootError)}</span>
+        <button type="button" class="btn btn-primary btn-sm" data-retry-boot>重试连接</button>
+      </div>`;
+    } else if (!state.booted) {
+      html = `<div class="empty-state" style="padding:80px 20px"><span class="spinner spinner-lg"></span><span>正在读取本机数据…</span></div>`;
+    } else if (state.view === "dashboard") html = renderDashboard();
+    else if (state.view === "schedule") html = renderSchedule();
+    else if (state.view === "courses") html = renderCourses();
+    else if (state.view === "course-detail") html = renderCourseDetail();
+    else if (state.view === "lesson-studio") html = state.lessonLoading ? `<div class="empty-state" style="padding:80px"><span class="spinner spinner-lg"></span><span>正在读取课次…</span></div>` : renderLessonStudio();
+    else if (state.view === "copilot") html = renderCopilot();
+    else if (state.view === "settings") html = renderSettings();
+    else html = renderDashboard();
+
+    workspace.innerHTML = html;
+    if (options.resetScroll) workspace.scrollTop = 0;
+    else if (options.keepScroll) workspace.scrollTop = previousScroll;
+  };
+
+  const renderAll = (options = {}) => {
+    renderSidebar();
+    renderTopbar();
+    const viewChanged = state.lastRenderedView !== `${state.view}:${state.activeCourseId}:${state.activeLessonId}`;
+    renderWorkspace({ ...options, resetScroll: options.resetScroll !== undefined ? options.resetScroll : viewChanged });
+    state.lastRenderedView = `${state.view}:${state.activeCourseId}:${state.activeLessonId}`;
+  };
+
+  const navigateTo = (view, options = {}) => {
+    if (options.courseId !== undefined) state.activeCourseId = options.courseId;
+    if (options.courseTab) state.courseTab = options.courseTab;
+    if (options.lessonId) state.activeLessonId = options.lessonId;
+    if (options.settingsTab) state.settingsTab = options.settingsTab;
+    state.view = view;
+    state.mobileMenuOpen = false;
+    state.activeSlidePage = null;
+    state.expandedAsr = new Set();
+    if (view === "lesson-studio" && !state.activeLessonId) state.activeLessonId = "";
+    renderAll({ resetScroll: true });
+    window.scrollTo({ top: 0, behavior: "instant" });
+    if (view === "copilot" && !state.copilot.loaded) {
+      loadCopilotHistory().then(() => {
+        if (state.view === "copilot") renderAll({ keepScroll: true });
+      });
+    }
+  };
+
+  const openCourse = async (courseId) => {
+    if (!courseId) return;
+    state.activeCourseId = courseId;
+    state.courseTab = "lessons";
+    state.view = "course-detail";
+    renderAll({ resetScroll: true });
+    try {
+      await ensureCourse(courseId);
+      renderAll({ keepScroll: true });
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  };
+
+  const openLessonStudio = async (courseId, lessonId) => {
+    if (!courseId && !lessonId) return;
+    state.activeCourseId = courseId || state.activeCourseId;
+    state.activeLessonId = lessonId || "";
+    state.view = "lesson-studio";
+    state.lessonLoading = true;
+    state.activeSlidePage = null;
+    state.expandedAsr = new Set();
+    renderAll({ resetScroll: true });
+    try {
+      if (state.activeCourseId) await ensureCourse(state.activeCourseId);
+      const targetLessonId =
+        state.activeLessonId ||
+        (defaultLessonFor(state.details.get(state.activeCourseId)) || {}).id ||
+        "";
+      if (!targetLessonId) {
+        state.lessonLoading = false;
+        renderAll({ keepScroll: true });
+        return;
+      }
+      const data = await api(`/api/lessons/${encodeURIComponent(targetLessonId)}`);
+      state.lessonData = { course: data.course, lesson: data.lesson, assignments: asArray(data.assignments), materials: asArray(data.materials) };
+      state.activeLessonId = data.lesson && data.lesson.id ? data.lesson.id : targetLessonId;
+      if (data.course && data.course.id) state.activeCourseId = data.course.id;
+      state.noteStyle = ["detailed", "exam", "outline"].includes(state.noteStyle) ? state.noteStyle : "detailed";
+    } catch (err) {
+      toast(err.message, "error");
+      state.lessonData = null;
+    } finally {
+      state.lessonLoading = false;
+      renderAll({ keepScroll: true });
+    }
+  };
+
+  /* ========================================================================
+     Settings actions
+     ======================================================================== */
+  const patchSettings = async (patch, options = {}) => {
+    try {
+      const data = await api("/api/settings", { method: "PUT", body: patch });
+      state.settings = data.settings || { ...state.settings, ...patch };
+      if (options.toast !== false) toast("设置已保存", "success");
+      renderTopbar();
+      return state.settings;
+    } catch (err) {
+      toast(err.message, "error");
+      throw err;
+    }
+  };
+
+  const readSourceSwitches = () => {
+    const sources = { ...(state.settings.sources || {}) };
+    document.querySelectorAll("[data-toggle-source]").forEach((input) => {
+      sources[input.dataset.toggleSource] = input.checked;
+    });
+    return sources;
+  };
+
+  const saveCredentials = async () => {
+    const studentIdEl = document.getElementById("set-student-id");
+    const passwordEl = document.getElementById("set-password");
+    const username = studentIdEl ? studentIdEl.value.trim() : "";
+    const password = passwordEl ? passwordEl.value : "";
+    if (!username || !password) {
+      toast("请填写学号与密码", "warn");
+      return;
+    }
+    try {
+      const data = await api("/api/zju/credentials", {
+        method: "PUT",
+        body: { username, password, identityType: state.settings.identityType || "yjsy" }
+      });
+      state.vault = data.vault || state.vault;
+      state.settings = data.settings || state.settings;
+      state.accountDraft = { studentId: "", password: "" };
+      toast("凭据已加密保存到本机", "success");
+      renderAll({ keepScroll: true });
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  };
+
+  const testConnection = async () => {
+    const studentIdEl = document.getElementById("set-student-id");
+    const passwordEl = document.getElementById("set-password");
+    const username = studentIdEl ? studentIdEl.value.trim() : "";
+    const password = passwordEl ? passwordEl.value : "";
+    const creds = { identityType: state.settings.identityType || "yjsy" };
+    if (username) creds.username = username;
+    if (password) creds.password = password;
+    if (!username && !password && !state.vault.configured) {
+      toast("请先填写学号与密码，或保存凭据后再测试", "warn");
+      return;
+    }
+    try {
+      toast("正在测试浙大统一身份认证登录…", "info");
+      const data = await api("/api/zju/test", { method: "POST", body: creds });
+      if (data.status === "challenge_required" || data.captchaImageBase64) {
+        openCaptcha("test", { ...data, creds });
+        return;
+      }
+      if (data.ok) toast(data.message || "登录成功", "success");
+      else toast(data.message || "登录失败，请检查学号与密码", "error");
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  };
+
+  const clearCredentials = async () => {
+    if (!window.confirm("确定清除本机保存的浙大账号凭据吗？已同步的课程与笔记不会被删除。")) return;
+    try {
+      const data = await api("/api/zju/credentials", { method: "DELETE" });
+      state.vault = data.vault || { configured: false };
+      toast("凭据已清除", "success");
+      renderAll({ keepScroll: true });
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  };
+
+  const saveBindings = async () => {
+    const selected = { align: "", copilot: "", vision: "" };
+    document.querySelectorAll("[data-bind-role]").forEach((select) => {
+      selected[select.dataset.bindRole] = select.value;
+    });
+    try {
+      const data = await api("/api/models/bindings", { method: "PUT", body: selected });
+      state.bindings = data.bindings || selected;
+      toast("场景绑定已保存", "success");
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  };
+
+  const toggleParser = async (parserId, enabled) => {
+    const parser = state.parsers.find((item) => item.id === parserId);
+    if (!parser) return;
+    try {
+      const data = await api("/api/parsers", {
+        method: "POST",
+        body: {
+          id: parser.id,
+          type: parser.type,
+          name: parser.name,
+          enabled,
+          priority: parser.priority,
+          extensions: asArray(parser.extensions),
+          config: parser.config || {}
+        }
+      });
+      state.parsers = asArray(data.parsers);
+      toast(`${parser.name || parser.id} 已${enabled ? "启用" : "停用"}`, "success");
+      renderAll({ keepScroll: true });
+    } catch (err) {
+      toast(err.message, "error");
+      renderAll({ keepScroll: true });
+    }
+  };
+
+  const saveParserUrl = async (parserId) => {
+    const parser = state.parsers.find((item) => item.id === parserId);
+    if (!parser) return;
+    const input = document.querySelector(`[data-parser-url="${parserId}"]`);
+    const url = input ? input.value.trim() : "";
+    try {
+      const data = await api("/api/parsers", {
+        method: "POST",
+        body: {
+          id: parser.id,
+          type: parser.type,
+          name: parser.name,
+          enabled: parser.enabled,
+          priority: parser.priority,
+          extensions: asArray(parser.extensions),
+          config: { ...(parser.config || {}), url }
+        }
+      });
+      state.parsers = asArray(data.parsers);
+      toast("解析器配置已保存", "success");
+      renderAll({ keepScroll: true });
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  };
+
+  const saveStorageSettings = async () => {
+    const dirEl = document.getElementById("set-obsidian-dir");
+    const styleEl = document.getElementById("set-default-template");
+    const syncEl = document.getElementById("toggle-obsidian-sync");
+    const patch = {
+      obsidianDir: dirEl ? dirEl.value.trim() : state.settings.obsidianDir,
+      obsidianSync: syncEl ? syncEl.checked : Boolean(state.settings.obsidianSync),
+      defaultNoteStyle: styleEl ? styleEl.value : state.settings.defaultNoteStyle
+    };
+    try {
+      await patchSettings(patch);
+      state.noteStyle = patch.defaultNoteStyle;
+      renderAll({ keepScroll: true });
+    } catch (_) {
+      /* toast already shown */
+    }
+  };
+
+  const exportObsidian = async () => {
+    const dirEl = document.getElementById("set-obsidian-dir");
+    const vaultDir = dirEl ? dirEl.value.trim() : state.settings.obsidianDir || "";
+    if (!vaultDir) {
+      toast("请先填写 Obsidian Vault 目录", "warn");
+      return;
+    }
+    try {
+      toast("正在写入 Obsidian Vault…", "info");
+      const data = await api("/api/export/obsidian", { method: "POST", body: { vaultDir } });
+      toast(`已写入 ${data.filesWritten || 0} 个 Markdown 文件到 ${data.vaultDir || vaultDir}`, "success");
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  };
+
+  /* ========================================================================
+     Global event wiring
+     ======================================================================== */
+  const bindEvents = () => {
+    const sidebar = document.getElementById("sidebar");
+    const collapseBtn = document.getElementById("sidebar-collapse-btn");
+    if (collapseBtn) {
+      collapseBtn.addEventListener("click", () => {
+        state.sidebarCollapsed = !state.sidebarCollapsed;
+        renderSidebar();
+      });
+    }
+    const brand = document.getElementById("brand-home-btn");
+    if (brand) brand.addEventListener("click", () => navigateTo("dashboard"));
+    const mobileBtn = document.getElementById("mobile-menu-btn");
+    const backdrop = document.getElementById("sidebar-backdrop");
+    if (mobileBtn) {
+      mobileBtn.addEventListener("click", () => {
+        state.mobileMenuOpen = !state.mobileMenuOpen;
+        renderSidebar();
+      });
+    }
+    if (backdrop) {
+      backdrop.addEventListener("click", () => {
+        state.mobileMenuOpen = false;
+        renderSidebar();
+      });
+    }
+    const drawerClose = document.getElementById("drawer-close-btn");
+    if (drawerClose) drawerClose.addEventListener("click", closeEvidence);
+    const drawerBackdrop = document.getElementById("evidence-drawer-backdrop");
+    if (drawerBackdrop) drawerBackdrop.addEventListener("click", closeEvidence);
+
+    const syncBtn = document.getElementById("sync-now-btn");
+    if (syncBtn) {
+      syncBtn.addEventListener("click", () => {
+        if (!state.vault.configured) {
+          toast("请先在「同步与设置」中填写并保存浙大账号", "warn");
+          navigateTo("settings");
+          return;
+        }
+        startSync();
+      });
+    }
+
+    const demoClear = document.getElementById("demo-clear-btn");
+    if (demoClear) demoClear.addEventListener("click", clearDemo);
+
+    const reopen = document.getElementById("reopen-onboarding-btn");
+    if (reopen) {
+      reopen.addEventListener("click", () => {
+        state.onboarding.open = true;
+        state.onboarding.step = 1;
+        state.onboarding.status = "";
+        state.onboarding.identityType = state.settings.identityType === "zdbk" ? "zdbk" : "yjsy";
+        state.onboarding.draft = null;
+        renderOnboarding();
+      });
+    }
+
+    document.addEventListener("click", async (event) => {
+      const target = event.target instanceof Element ? event.target : null;
+      if (!target) return;
+      const closest = (selector) => target.closest(selector);
+
+      if (closest("[data-close-modal]") && !closest("[data-close-onboarding]")) {
+        closeModal(Boolean(closest("[data-close-modal]").dataset.closeModal === "nested"));
+        return;
+      }
+      if (closest("[data-close-onboarding]")) {
+        state.onboarding.open = false;
+        closeModal(false);
+        return;
+      }
+      if (closest("[data-close-captcha]")) {
+        closeCaptcha();
+        return;
+      }
+      if (closest("[data-close-drawer]")) {
+        closeEvidence();
+        return;
+      }
+      if (closest("[data-jump-evidence]")) {
+        const [courseId, lessonId, page] = closest("[data-jump-evidence]").dataset.jumpEvidence.split("|");
+        closeEvidence();
+        await openLessonStudio(courseId, lessonId);
+        if (page) {
+          state.activeSlidePage = Number(page);
+          renderAll({ keepScroll: true });
+          requestAnimationFrame(() => {
+            const card = document.getElementById(`slide-card-${Number(page)}`);
+            if (card) card.scrollIntoView({ behavior: "smooth", block: "center" });
+          });
+        }
+        return;
+      }
+      const evidenceBtn = closest("[data-open-evidence]");
+      if (evidenceBtn) {
+        await openEvidence(evidenceBtn.dataset.openEvidence);
+        return;
+      }
+
+      const themeBtn = closest("[data-theme-value]");
+      if (themeBtn) {
+        applyTheme(themeBtn.dataset.themeValue);
+        return;
+      }
+
+      const navBtn = closest("[data-nav]");
+      if (navBtn) {
+        navigateTo(navBtn.dataset.nav);
+        return;
+      }
+
+      const retryBtn = closest("[data-retry-boot]");
+      if (retryBtn) {
+        await init();
+        return;
+      }
+
+      const settingsTabBtn = closest("[data-settings-tab]");
+      if (settingsTabBtn) {
+        state.settingsTab = settingsTabBtn.dataset.settingsTab;
+        renderAll({ keepScroll: true });
+        return;
+      }
+
+      const hwFilterBtn = closest("[data-hw-filter]");
+      if (hwFilterBtn) {
+        state.hwFilter = hwFilterBtn.dataset.hwFilter;
+        renderAll({ keepScroll: true });
+        return;
+      }
+
+      const toggleHwBtn = closest("[data-toggle-hw]");
+      if (toggleHwBtn) {
+        const id = toggleHwBtn.dataset.toggleHw;
+        const assignment = state.assignments.find((item) => item.id === id);
+        if (!assignment) return;
+        try {
+          const data = await api(`/api/assignments/${encodeURIComponent(id)}`, {
+            method: "PATCH",
+            body: { completed: !pick(assignment, "completed", "done") }
+          });
+          if (data.assignment) {
+            state.assignments = state.assignments.map((item) => (item.id === id ? data.assignment : item));
+          }
+          renderAll({ keepScroll: true });
+        } catch (err) {
+          toast(err.message, "error");
+        }
+        return;
+      }
+
+      const gotoHwBtn = closest("[data-goto-hw]");
+      if (gotoHwBtn) {
+        state.hwFilter = "all-todo";
+        state.expandedHw.add(gotoHwBtn.dataset.gotoHw);
+        navigateTo("dashboard");
+        return;
+      }
+
+      const expandHwBtn = closest("[data-expand-hw]");
+      if (expandHwBtn) {
+        const id = expandHwBtn.dataset.expandHw;
+        if (state.expandedHw.has(id)) state.expandedHw.delete(id);
+        else state.expandedHw.add(id);
+        renderAll({ keepScroll: true });
+        return;
+      }
+
+      const deleteHwBtn = closest("[data-delete-hw]");
+      if (deleteHwBtn) {
+        if (!window.confirm("删除后无法恢复，确定删除这条作业吗？")) return;
+        try {
+          await api(`/api/assignments/${encodeURIComponent(deleteHwBtn.dataset.deleteHw)}`, { method: "DELETE" });
+          state.assignments = state.assignments.filter((item) => item.id !== deleteHwBtn.dataset.deleteHw);
+          if (state.activeCourseId) await loadCourseDetail(state.activeCourseId, { force: true });
+          toast("作业已删除", "success");
+          renderAll({ keepScroll: true });
+        } catch (err) {
+          toast(err.message, "error");
+        }
+        return;
+      }
+
+      if (closest("[data-add-hw]")) {
+        const trigger = closest("[data-add-hw]");
+        openAddHomework(trigger.dataset.course || state.activeCourseId);
+        return;
+      }
+
+      const courseSemBtn = closest("[data-course-sem]");
+      if (courseSemBtn) {
+        state.courseSemester = courseSemBtn.dataset.courseSem;
+        renderAll({ keepScroll: true });
+        return;
+      }
+
+      const courseTabBtn = closest("[data-course-tab]");
+      if (courseTabBtn) {
+        state.courseTab = courseTabBtn.dataset.courseTab;
+        renderAll({ keepScroll: true });
+        return;
+      }
+
+      if (closest("[data-add-course]")) {
+        openAddCourse();
+        return;
+      }
+
+      if (closest("[data-create-course]")) {
+        const name = (document.getElementById("new-course-name") || {}).value || "";
+        if (!name.trim()) {
+          toast("请填写课程名称", "warn");
+          return;
+        }
+        try {
+          const data = await api("/api/courses", {
+            method: "POST",
+            body: {
+              name: name.trim(),
+              teacher: ((document.getElementById("new-course-teacher") || {}).value || "").trim(),
+              code: ((document.getElementById("new-course-code") || {}).value || "").trim(),
+              semester: ((document.getElementById("new-course-semester") || {}).value || "").trim(),
+              location: ((document.getElementById("new-course-location") || {}).value || "").trim()
+            }
+          });
+          closeModal(false);
+          await refreshCourses();
+          toast("课程已创建", "success");
+          if (data.course && data.course.id) await openCourse(data.course.id);
+          else renderAll({ keepScroll: true });
+        } catch (err) {
+          toast(err.message, "error");
+        }
+        return;
+      }
+
+      if (closest("[data-create-hw]")) {
+        const courseId = (document.getElementById("new-hw-course") || {}).value || "";
+        const title = ((document.getElementById("new-hw-title") || {}).value || "").trim();
+        if (!courseId) {
+          toast("请选择所属课程", "warn");
+          return;
+        }
+        if (!title) {
+          toast("请填写作业标题", "warn");
+          return;
+        }
+        try {
+          const data = await api("/api/assignments", {
+            method: "POST",
+            body: {
+              courseId,
+              lessonId: (document.getElementById("new-hw-lesson") || {}).value || "",
+              title,
+              description: ((document.getElementById("new-hw-desc") || {}).value || "").trim(),
+              dueDate: ((document.getElementById("new-hw-due-date") || {}).value || "").trim(),
+              dueTime: ((document.getElementById("new-hw-due-time") || {}).value || "").trim(),
+              submitMethod: ((document.getElementById("new-hw-submit") || {}).value || "").trim()
+            }
+          });
+          closeModal(false);
+          await refreshAssignments();
+          if (state.details.has(courseId)) await loadCourseDetail(courseId, { force: true });
+          toast("作业已添加", "success");
+          if (data.assignment && data.assignment.id) state.expandedHw.add(data.assignment.id);
+          renderAll({ keepScroll: true });
+        } catch (err) {
+          toast(err.message, "error");
+        }
+        return;
+      }
+
+      const uploadBtn = closest("[data-open-upload]");
+      if (uploadBtn) {
+        await openUpload(uploadBtn.dataset.course || state.activeCourseId);
+        return;
+      }
+
+      if (closest("[data-submit-upload]")) {
+        await submitUpload();
+        return;
+      }
+
+      const deleteCourseBtn = closest("[data-delete-course]");
+      if (deleteCourseBtn) {
+        if (!window.confirm("删除课程会同时删除其课次、作业与资料关联，且无法恢复。确定删除吗？")) return;
+        try {
+          await api(`/api/courses/${encodeURIComponent(deleteCourseBtn.dataset.deleteCourse)}`, { method: "DELETE" });
+          state.details.delete(deleteCourseBtn.dataset.deleteCourse);
+          await refreshCourses();
+          await refreshAssignments();
+          toast("课程已删除", "success");
+          navigateTo("courses");
+        } catch (err) {
+          toast(err.message, "error");
+        }
+        return;
+      }
+
+      const scheduleModeBtn = closest("[data-schedule-mode]");
+      if (scheduleModeBtn) {
+        state.scheduleMode = scheduleModeBtn.dataset.scheduleMode;
+        renderAll({ keepScroll: true });
+        return;
+      }
+
+      const weekShiftBtn = closest("[data-week-shift]");
+      if (weekShiftBtn) {
+        const shift = Number(weekShiftBtn.dataset.weekShift);
+        state.weekOffset = shift === 0 ? 0 : state.weekOffset + shift;
+        renderAll({ keepScroll: true });
+        return;
+      }
+
+      if (closest("[data-refresh-schedule]")) {
+        await startSync();
+        return;
+      }
+
+      if (closest("[data-export-ics]")) {
+        toast("正在生成 .ics 日历文件…", "info");
+        window.location.href = "/api/export/ics";
+        return;
+      }
+
+      if (closest("[data-sync-now]")) {
+        await startSync();
+        return;
+      }
+
+      const slideBtn = closest("[data-select-slide]");
+      if (slideBtn) {
+        const page = Number(slideBtn.dataset.selectSlide);
+        state.activeSlidePage = page;
+        renderAll({ keepScroll: true });
+        requestAnimationFrame(() => {
+          const card = document.getElementById(`slide-card-${page}`);
+          if (card) card.scrollIntoView({ behavior: "smooth", block: "center" });
+        });
+        return;
+      }
+
+      const asrToggle = closest("[data-toggle-asr]");
+      if (asrToggle) {
+        const page = Number(asrToggle.dataset.toggleAsr);
+        if (state.expandedAsr.has(page)) state.expandedAsr.delete(page);
+        else state.expandedAsr.add(page);
+        renderAll({ keepScroll: true });
+        return;
+      }
+
+      const noteStyleBtn = closest("[data-note-style]");
+      if (noteStyleBtn) {
+        state.noteStyle = noteStyleBtn.dataset.noteStyle;
+        renderAll({ keepScroll: true });
+        return;
+      }
+
+      const alignBtn = closest("[data-align-lesson]");
+      if (alignBtn) {
+        await alignLesson(alignBtn.dataset.alignLesson);
+        return;
+      }
+
+      const lessonMdBtn = closest("[data-export-lesson-md]");
+      if (lessonMdBtn) {
+        await openMarkdownPreview("lesson", lessonMdBtn.dataset.exportLessonMd);
+        return;
+      }
+
+      const copyNotesBtn = closest("[data-copy-notes]");
+      if (copyNotesBtn) {
+        const notes = state.lessonData && state.lessonData.lesson ? lessonNotes(state.lessonData.lesson) : {};
+        const style = copyNotesBtn.dataset.copyNotes;
+        const markdown = asText(pick(notes, style === "exam" ? "exam" : style === "outline" ? "outline" : "detailed"));
+        if (!markdown) toast("当前风格还没有可复制的笔记", "warn");
+        else await copyText(markdown, "笔记已复制");
+        return;
+      }
+
+      if (closest("[data-demo-seed]")) {
+        await seedDemo();
+        return;
+      }
+
+      if (closest("[data-demo-clear]")) {
+        await clearDemo();
+        return;
+      }
+
+      if (closest("[data-copilot-all]")) {
+        const all = state.copilot.courseIds.size === state.courses.length;
+        if (all) {
+          toast("已经是全部课程范围", "info");
+        } else {
+          state.copilot.courseIds = new Set(state.courses.map((course) => course.id));
+          renderAll({ keepScroll: true });
+        }
+        return;
+      }
+
+      const promptBtn = closest("[data-copilot-prompt]");
+      if (promptBtn) {
+        await sendCopilot(promptBtn.dataset.copilotPrompt);
+        return;
+      }
+
+      if (closest("[data-stop-copilot]")) {
+        if (state.copilot.abort) state.copilot.abort.abort();
+        return;
+      }
+
+      if (closest("[data-clear-copilot]")) {
+        if (!window.confirm("确定清空全部对话历史吗？该操作会同时删除本机保存的对话记录。")) return;
+        try {
+          await api("/api/copilot/history", { method: "DELETE" });
+          state.copilot.messages = [];
+          state.copilot.loaded = true;
+          toast("对话已清空", "success");
+          renderAll({ keepScroll: true });
+        } catch (err) {
+          toast(err.message, "error");
+        }
+        return;
+      }
+
+      const identityBtn = closest("[data-set-identity]");
+      if (identityBtn) {
+        const studentIdEl = document.getElementById("set-student-id");
+        const passwordEl = document.getElementById("set-password");
+        state.accountDraft = {
+          studentId: studentIdEl ? studentIdEl.value : state.accountDraft.studentId,
+          password: passwordEl ? passwordEl.value : state.accountDraft.password
+        };
+        try {
+          await patchSettings({ identityType: identityBtn.dataset.setIdentity }, { toast: true });
+        } catch (_) {
+          return;
+        }
+        renderAll({ keepScroll: true });
+        return;
+      }
+
+      if (closest("[data-toggle-password]")) {
+        const input = document.getElementById("set-password");
+        if (input) input.type = input.type === "password" ? "text" : "password";
+        return;
+      }
+
+      if (closest("[data-save-credentials]")) {
+        await saveCredentials();
+        return;
+      }
+
+      if (closest("[data-test-connection]")) {
+        await testConnection();
+        return;
+      }
+
+      if (closest("[data-clear-credentials]")) {
+        await clearCredentials();
+        return;
+      }
+
+      if (closest("[data-add-model]")) {
+        state.editingModelId = "__new__";
+        state.modelDraft = {
+          id: "__new__",
+          name: "",
+          protocol: "openai",
+          baseUrl: "",
+          apiKey: "",
+          model: "",
+          maxTokens: 4096,
+          temperature: null,
+          timeoutMs: 90000,
+          supportsVision: false,
+          enabled: true
+        };
+        renderAll({ keepScroll: true });
+        return;
+      }
+
+      const modelSelectBtn = closest("[data-select-model]");
+      if (modelSelectBtn) {
+        state.editingModelId = modelSelectBtn.dataset.selectModel;
+        state.modelDraft = null;
+        renderAll({ keepScroll: true });
+        return;
+      }
+
+      const protocolBtn = closest("[data-model-protocol]");
+      if (protocolBtn) {
+        const form = readModelEditor();
+        form.protocol = protocolBtn.dataset.modelProtocol;
+        state.modelDraft = form;
+        renderAll({ keepScroll: true });
+        return;
+      }
+
+      if (closest("[data-save-model]")) {
+        await saveModelFromEditor();
+        return;
+      }
+
+      if (closest("[data-test-model]")) {
+        await testModel();
+        return;
+      }
+
+      if (closest("[data-delete-model]")) {
+        const model = currentModelForm();
+        if (!model || !model.id || model.id === "__new__") return;
+        if (!window.confirm(`确定删除模型「${model.name || model.model}」吗？`)) return;
+        try {
+          const data = await api(`/api/models/${encodeURIComponent(model.id)}`, { method: "DELETE" });
+          state.models = asArray(data.models);
+          state.bindings = data.bindings || state.bindings;
+          state.editingModelId = state.models[0] ? state.models[0].id : "";
+          state.modelDraft = null;
+          toast("模型已删除", "success");
+          renderAll({ keepScroll: true });
+        } catch (err) {
+          toast(err.message, "error");
+        }
+        return;
+      }
+
+      if (closest("[data-cancel-model]")) {
+        state.editingModelId = state.models[0] ? state.models[0].id : "";
+        state.modelDraft = null;
+        renderAll({ keepScroll: true });
+        return;
+      }
+
+      const saveParserBtn = closest("[data-save-parser]");
+      if (saveParserBtn) {
+        await saveParserUrl(saveParserBtn.dataset.saveParser);
+        return;
+      }
+
+      if (closest("[data-export-obsidian]")) {
+        await exportObsidian();
+        return;
+      }
+
+      if (closest("[data-save-storage]")) {
+        await saveStorageSettings();
+        return;
+      }
+
+      if (closest("[data-export-course-md]")) {
+        const select = document.getElementById("export-course-select");
+        const courseId = select ? select.value : state.activeCourseId;
+        if (!courseId) {
+          toast("暂无可导出的课程", "warn");
+          return;
+        }
+        await openMarkdownPreview("course", courseId);
+        return;
+      }
+
+      if (closest("[data-copy-markdown]")) {
+        if (state.markdownPreview) await copyText(state.markdownPreview.markdown, "Markdown 已复制");
+        return;
+      }
+
+      const downloadMdBtn = closest("[data-download-markdown]");
+      if (downloadMdBtn) {
+        if (state.markdownPreview) {
+          downloadText(state.markdownPreview.filename, state.markdownPreview.markdown, "text/markdown;charset=utf-8");
+        }
+        return;
+      }
+
+      const obIdentityBtn = closest("[data-ob-identity]");
+      if (obIdentityBtn) {
+        captureOnboardForm();
+        state.onboarding.identityType = obIdentityBtn.dataset.obIdentity;
+        state.onboarding.status = "";
+        renderOnboarding();
+        return;
+      }
+
+      const obProtocolBtn = closest("[data-ob-protocol]");
+      if (obProtocolBtn) {
+        captureOnboardForm();
+        state.onboarding.draft = { ...(state.onboarding.draft || {}), protocol: obProtocolBtn.dataset.obProtocol };
+        state.onboarding.modelStatus = "";
+        renderOnboarding();
+        return;
+      }
+
+      const obStepBtn = closest("[data-ob-step]");
+      if (obStepBtn) {
+        captureOnboardForm();
+        state.onboarding.step = Number(obStepBtn.dataset.obStep);
+        state.onboarding.status = "";
+        renderOnboarding();
+        return;
+      }
+
+      if (closest("[data-ob-test]")) {
+        captureOnboardForm();
+        const draft = state.onboarding.draft || {};
+        if (!draft.studentId || !draft.password) {
+          state.onboarding.status = "请先填写学号与密码";
+          state.onboarding.statusKind = "error";
+          renderOnboarding();
+          return;
+        }
+        state.onboarding.busy = true;
+        state.onboarding.status = "正在测试统一身份认证登录…";
+        state.onboarding.statusKind = "info";
+        renderOnboarding();
+        try {
+          const data = await api("/api/zju/test", {
+            method: "POST",
+            body: { username: draft.studentId, password: draft.password, identityType: state.onboarding.identityType }
+          });
+          state.onboarding.busy = false;
+          if (data.status === "challenge_required" || data.captchaImageBase64) {
+            openCaptcha("test", {
+              ...data,
+              creds: { username: draft.studentId, password: draft.password, identityType: state.onboarding.identityType }
+            });
+            state.onboarding.status = "需要输入学校验证码后才能继续。";
+            renderOnboarding();
+            return;
+          }
+          state.onboarding.status = data.ok ? data.message || "登录成功，可以继续下一步。" : data.message || "登录失败，请检查学号与密码。";
+          state.onboarding.statusKind = data.ok ? "success" : "error";
+          renderOnboarding();
+        } catch (err) {
+          state.onboarding.busy = false;
+          state.onboarding.status = err.message;
+          state.onboarding.statusKind = "error";
+          renderOnboarding();
+        }
+        return;
+      }
+
+      if (closest("[data-ob-test-model]")) {
+        captureOnboardForm();
+        const draft = state.onboarding.draft || {};
+        state.onboarding.busy = true;
+        state.onboarding.modelStatus = "正在测试模型连通性…";
+        state.onboarding.modelStatusKind = "info";
+        renderOnboarding();
+        try {
+          const data = await api("/api/models/test", {
+            method: "POST",
+            body: {
+              protocol: draft.protocol || "openai",
+              baseUrl: draft.baseUrl || "",
+              apiKey: draft.apiKey || "",
+              model: draft.model || ""
+            }
+          });
+          state.onboarding.busy = false;
+          state.onboarding.modelStatus = data.ok
+            ? `连通成功：${data.model || draft.model} · ${data.latencyMs || "?"}ms`
+            : `测试失败：${data.error || "未知错误"}`;
+          state.onboarding.modelStatusKind = data.ok ? "success" : "error";
+          renderOnboarding();
+        } catch (err) {
+          state.onboarding.busy = false;
+          state.onboarding.modelStatus = err.message;
+          state.onboarding.modelStatusKind = "error";
+          renderOnboarding();
+        }
+        return;
+      }
+
+      if (closest("[data-ob-finish]")) {
+        captureOnboardForm();
+        const draft = state.onboarding.draft || {};
+        state.onboarding.busy = true;
+        state.onboarding.status = "正在保存配置并启动首次同步…";
+        state.onboarding.statusKind = "info";
+        renderOnboarding();
+        try {
+          if (draft.studentId && draft.password) {
+            const credentialResult = await api("/api/zju/credentials", {
+              method: "PUT",
+              body: { username: draft.studentId, password: draft.password, identityType: state.onboarding.identityType }
+            });
+            state.vault = credentialResult.vault || state.vault;
+            state.settings = credentialResult.settings || state.settings;
+          }
+
+          let modelId = state.editingModelId && state.editingModelId !== "__new__" ? state.editingModelId : "";
+          if (draft.model && draft.baseUrl) {
+            const payload = {
+              name: draft.model,
+              protocol: draft.protocol === "anthropic" ? "anthropic" : "openai",
+              baseUrl: draft.baseUrl,
+              model: draft.model,
+              supportsVision: false
+            };
+            if (draft.apiKey) payload.apiKey = draft.apiKey;
+            if (state.editingModelId && state.editingModelId !== "__new__") payload.id = state.editingModelId;
+            const created = await api("/api/models", { method: "POST", body: payload });
+            state.models = asArray(created.models);
+            state.bindings = created.bindings || state.bindings;
+            modelId = created.model && created.model.id ? created.model.id : "";
+          } else if (state.models.length && !modelId) {
+            modelId = state.models[0].id;
+          }
+
+          if (modelId) {
+            try {
+              const bound = await api("/api/models/bindings", {
+                method: "PUT",
+                body: { align: modelId, copilot: modelId, vision: state.bindings.vision || "" }
+              });
+              state.bindings = bound.bindings || state.bindings;
+            } catch (err) {
+              /* bindings are editable later in settings */
+            }
+          }
+
+          await api("/api/settings", {
+            method: "PUT",
+            body: {
+              onboardingCompleted: true,
+              identityType: state.onboarding.identityType,
+              sources: { ...state.onboarding.sources },
+              autoAlignNotes: true,
+              autoExtractHw: true
+            }
+          });
+          state.onboarding.busy = false;
+          state.onboarding.open = false;
+          closeAllModals();
+          await loadBootstrap();
+          await refreshCourses();
+          toast("配置完成，正在启动首次同步…", "success");
+          renderAll({ resetScroll: true });
+          if (state.vault.configured) startSync();
+        } catch (err) {
+          state.onboarding.busy = false;
+          state.onboarding.status = err.message;
+          state.onboarding.statusKind = "error";
+          renderOnboarding();
+        }
+        return;
+      }
+
+      if (closest("[data-captcha-submit]")) {
+        const input = document.getElementById("captcha-input");
+        const authcode = input ? input.value.trim() : "";
+        if (!authcode) {
+          const errBox = document.querySelector("#nested-modal-root .field-hint");
+          if (errBox) errBox.textContent = "请输入图中的验证码字符。";
+          return;
+        }
+        state.captcha.busy = true;
+        const pending = state.captcha.pending;
+        const execution = state.captcha.execution;
+        try {
+          if (pending === "test") {
+            const creds = state.captcha.creds || {};
+            const data = await api("/api/zju/test", {
+              method: "POST",
+              body: { ...creds, authcode, execution }
+            });
+            if (data.ok) {
+              closeCaptcha();
+              toast(data.message || "验证通过，登录成功", "success");
+              if (state.onboarding.open) {
+                state.onboarding.status = "验证码已通过，登录成功。";
+                state.onboarding.statusKind = "success";
+                renderOnboarding();
+              }
+            } else {
+              state.captcha.busy = false;
+              state.captcha.error = data.message || "验证码不正确，请重试";
+              openCaptcha(pending, { ...state.captcha });
+            }
+          } else {
+            closeCaptcha();
+            await startSync({ authcode, execution });
+          }
+        } catch (err) {
+          state.captcha.busy = false;
+          state.captcha.error = err.message;
+          openCaptcha(pending, { ...state.captcha });
+        }
+        return;
+      }
+
+      const studioBtn = closest("[data-open-studio]");
+      if (studioBtn) {
+        const [courseId, lessonId] = studioBtn.dataset.openStudio.split("|");
+        await openLessonStudio(courseId, lessonId);
+        return;
+      }
+
+      const courseBtn = closest("[data-open-course]");
+      if (courseBtn) {
+        await openCourse(courseBtn.dataset.openCourse);
+        return;
+      }
+    });
+
+    document.addEventListener("change", async (event) => {
+      const target = event.target instanceof Element ? event.target : null;
+      if (!target) return;
+      if (target.matches("[data-copilot-course]")) {
+        const id = target.dataset.copilotCourse;
+        if (target.checked) state.copilot.courseIds.add(id);
+        else state.copilot.courseIds.delete(id);
+        if (state.copilot.courseIds.size === 0 && state.courses.length) {
+          state.copilot.courseIds = new Set(state.courses.map((course) => course.id));
+          toast("至少保留一门课程；已恢复为全部课程", "info");
+        }
+        renderAll({ keepScroll: true });
+        return;
+      }
+      if (target.matches("[data-copilot-doctype]")) {
+        const type = target.dataset.copilotDoctype;
+        if (target.checked) state.copilot.docTypes.add(type);
+        else state.copilot.docTypes.delete(type);
+        return;
+      }
+      if (target.matches("[data-toggle-source]")) {
+        try {
+          await patchSettings({ sources: readSourceSwitches() }, { toast: false });
+          renderTopbar();
+          toast("数据源设置已保存", "success");
+        } catch (_) {
+          /* toast already shown */
+        }
+        return;
+      }
+      if (target.matches("[data-sync-schedule]")) {
+        try {
+          await patchSettings({ syncSchedule: target.value }, { toast: false });
+          toast("同步策略已保存", "success");
+        } catch (_) {
+          /* error toast already shown */
+        }
+        return;
+      }
+      if (target.matches("[data-bind-role]")) {
+        await saveBindings();
+        return;
+      }
+      if (target.matches("[data-toggle-parser]")) {
+        await toggleParser(target.dataset.toggleParser, target.checked);
+        return;
+      }
+      if (target.id === "studio-lesson-select") {
+        await openLessonStudio(state.activeCourseId, target.value);
+        return;
+      }
+      if (target.id === "new-hw-course") {
+        await fillLessonSelect("new-hw-course", "new-hw-lesson", true);
+        return;
+      }
+      if (target.id === "toggle-obsidian-sync") {
+        await patchSettings({ obsidianSync: target.checked }, { toast: false }).catch(() => {});
+        return;
+      }
+      if (target.id === "set-default-template") {
+        try {
+          await patchSettings({ defaultNoteStyle: target.value }, { toast: false });
+          state.noteStyle = target.value;
+          toast("默认笔记风格已保存", "success");
+        } catch (_) {
+          /* toast already shown */
+        }
+        return;
+      }
+      if (target.matches("[data-ob-src]")) {
+        state.onboarding.sources[target.dataset.obSrc] = target.checked;
+        return;
+      }
+    });
+
+    document.addEventListener("input", (event) => {
+      const target = event.target;
+      if (!target) return;
+      if (target.id === "set-student-id") {
+        state.accountDraft.studentId = target.value;
+        return;
+      }
+      if (target.id === "set-password") {
+        state.accountDraft.password = target.value;
+        return;
+      }
+      if (target.id === "course-search-input") {
+        state.courseSearch = target.value;
+        const host = document.querySelector(".courses-grid");
+        if (!host) return;
+        const { view } = state;
+        if (view === "courses") {
+          const html = renderCourses();
+          const wrapper = document.createElement("div");
+          wrapper.innerHTML = html;
+          const grid = wrapper.querySelector(".courses-grid");
+          if (grid) host.innerHTML = grid.innerHTML;
+        }
+      }
+    });
+
+    document.addEventListener("submit", async (event) => {
+      const form = event.target;
+      if (!(form instanceof HTMLFormElement)) return;
+      if (form.id === "copilot-form") {
+        event.preventDefault();
+        const input = document.getElementById("copilot-input");
+        const value = input ? input.value.trim() : "";
+        if (!value) return;
+        if (input) input.value = "";
+        await sendCopilot(value);
+      }
+    });
+
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        if (!document.getElementById("nested-modal-root").hidden) {
+          closeModal(true);
+          return;
+        }
+        if (!document.getElementById("modal-root").hidden) {
+          closeModal(false);
+          return;
+        }
+        if (!document.getElementById("evidence-drawer").hidden) {
+          closeEvidence();
+          return;
+        }
+        if (state.mobileMenuOpen) {
+          state.mobileMenuOpen = false;
+          renderSidebar();
+        }
+      }
+      if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && state.view === "copilot") {
+        const input = document.getElementById("copilot-input");
+        if (input && input.value.trim()) {
+          const value = input.value.trim();
+          input.value = "";
+          sendCopilot(value);
+        }
+      }
+    });
+  };
+
+  /* ========================================================================
+     Startup
+     ======================================================================== */
+  const init = async () => {
+    try {
+      const savedTheme = (() => {
+        try {
+          return localStorage.getItem("zju_copilot_theme");
+        } catch (_) {
+          return null;
+        }
+      })();
+      applyTheme(savedTheme || "light", false);
+    } catch (_) {
+      applyTheme("light", false);
+    }
+
+    state.booted = false;
+    state.bootError = "";
+    renderSidebar();
+    renderTopbar();
+    renderWorkspace();
+
+    try {
+      const boot = await loadBootstrap();
+      state.editingModelId = state.models[0] ? state.models[0].id : "";
+      state.onboarding.identityType = state.settings.identityType === "zdbk" ? "zdbk" : "yjsy";
+      state.onboarding.sources = {
+        jw: state.settings.sources ? state.settings.sources.jw !== false : true,
+        zhiyun: state.settings.sources ? state.settings.sources.zhiyun !== false : true,
+        courses: state.settings.sources ? state.settings.sources.courses !== false : true
+      };
+      if (state.settings.theme && ["light", "eyecare", "dark"].includes(state.settings.theme)) {
+        let localTheme = null;
+        try {
+          localTheme = localStorage.getItem("zju_copilot_theme");
+        } catch (_) {
+          localTheme = null;
+        }
+        if (!localTheme) applyTheme(state.settings.theme, false);
+      }
+
+      await refreshCourses();
+      await Promise.all([loadAllCourseDetails(), refreshAssignments()]);
+      renderAll({ resetScroll: true });
+      if (state.view === "copilot") await loadCopilotHistory();
+
+      if (state.syncRunning) pollSync();
+
+      const courseCount = state.counts && state.counts.courses !== undefined ? Number(state.counts.courses) : state.courses.length;
+      if (!state.settings.onboardingCompleted && courseCount === 0) {
+        state.onboarding.open = true;
+        state.onboarding.step = 1;
+        renderOnboarding();
+      }
+    } catch (err) {
+      state.booted = true;
+      state.bootError = err.message || "本地服务没有响应";
+      renderAll({ resetScroll: true });
+    }
+  };
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", () => {
+      bindEvents();
+      init();
+    });
+  } else {
+    bindEvents();
+    init();
+  }
+})();
+
