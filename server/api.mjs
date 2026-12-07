@@ -1,0 +1,1464 @@
+/**
+ * server/api.mjs
+ *
+ * 求是学伴的本地 HTTP API：把数据库、加密 vault、LLM / 解析器配置、
+ * 知识索引、Copilot、同步引擎和导出器组装成一个可测试的请求处理器。
+ *
+ * 设计约定：
+ *  - 所有接口都返回 JSON（Copilot 聊天使用 SSE），错误统一为 `{error}`；
+ *  - 所有响应带 `Cache-Control: no-store`，本地隐私数据不进入任何缓存；
+ *  - 写操作拒绝跨站 Origin（CSRF 防护）；请求体大小有明确上限；
+ *  - `createAppApi` 返回句柄，方便单元测试用临时目录反复创建 / 关闭。
+ */
+
+import { randomUUID, createHash } from 'node:crypto';
+import {
+  createReadStream,
+  existsSync,
+  mkdirSync,
+  statSync,
+  writeFileSync
+} from 'node:fs';
+import path from 'node:path';
+
+import { openDatabase, createSettingsStore } from './db.mjs';
+import { createVault } from './vault.mjs';
+import { createSyncEngine } from './zju/sync-engine.mjs';
+import { createLlmStore } from './llm/config.mjs';
+import { testModelConnection } from './llm/client.mjs';
+import { createParserStore } from './parsers/registry.mjs';
+import { extractFile, guessMime } from './parsers/extractors.mjs';
+import {
+  generateAlignedLessonNotes,
+  persistAlignedLessonResult
+} from './parsers/align-engine.mjs';
+import { createKnowledgeIndex } from './copilot/index-store.mjs';
+import { createStudyCopilot } from './copilot/agent.mjs';
+import { exportScheduleToIcs } from './exporters/ics.mjs';
+import {
+  renderLessonMarkdown,
+  renderCourseBundleMarkdown,
+  exportToObsidianVault
+} from './exporters/markdown.mjs';
+import { seedDemoData, clearDemoData } from './demo-data.mjs';
+
+const SMALL_BODY_LIMIT = 8 * 1024 * 1024;
+const MATERIAL_BODY_LIMIT = 100 * 1024 * 1024;
+const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+const ASSIGNMENT_SOURCES = ['courses', 'asr', 'manual', 'local'];
+const IDENTITY_TYPES = ['yjsy', 'zdbk'];
+
+function httpError(message, status = 400) {
+  return Object.assign(new Error(message), { status });
+}
+
+function text(value) {
+  return value === null || value === undefined ? '' : String(value).trim();
+}
+
+function parseJson(raw, fallback) {
+  if (raw === undefined || raw === null || raw === '') return fallback;
+  if (typeof raw === 'object') return raw;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function decodeSegment(segment) {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+}
+
+function nowIso() {
+  return new Date().toISOString();
+}
+
+function sanitizeFilename(value, fallback = 'export') {
+  const cleaned = text(value)
+    .replace(/[\\/:*?"<>|\n\r\t]/g, '-')
+    .replace(/\s+/g, ' ')
+    .replace(/^[.\s-]+|[.\s-]+$/g, '')
+    .slice(0, 80);
+  return cleaned || fallback;
+}
+
+function booleanFlag(value, fallback = false) {
+  if (value === undefined || value === null || value === '') return fallback;
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'number') return value !== 0;
+  return !['0', 'false', 'no', 'off'].includes(String(value).trim().toLowerCase());
+}
+
+/* ------------------------------------------------------------------ */
+/* 行 → API 对象                                                        */
+/* ------------------------------------------------------------------ */
+
+function mapCourse(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    name: row.name,
+    code: row.code || '',
+    teacher: row.teacher || '',
+    semester: row.semester || '',
+    campus: row.campus || '',
+    location: row.location || '',
+    credits: row.credits === null || row.credits === undefined ? null : Number(row.credits),
+    color: row.color || '#1D5BBF',
+    sourceIds: parseJson(row.source_ids, {}),
+    schedule: parseJson(row.schedule_json, []),
+    rules: parseJson(row.rules_json, {}),
+    sourceLocked: Number(row.source_locked) === 1,
+    isDemo: Number(row.is_demo) === 1,
+    lastSyncedAt: row.last_synced_at || '',
+    updatedAt: row.updated_at || ''
+  };
+}
+
+function mapLesson(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    courseId: row.course_id,
+    indexNum: Number(row.index_num) || 1,
+    title: row.title,
+    date: row.date || '',
+    startTime: row.start_time || '',
+    endTime: row.end_time || '',
+    location: row.location || '',
+    lecturer: row.lecturer || '',
+    zhiyunCourseId: row.zhiyun_course_id || '',
+    zhiyunSubId: row.zhiyun_sub_id || '',
+    replayUrl: row.replay_url || '',
+    asrStatus: row.asr_status || 'none',
+    pptStatus: row.ppt_status || 'none',
+    noteStatus: row.note_status || 'none',
+    summary: row.summary || '',
+    notes: parseJson(row.notes_json, {}),
+    slides: parseJson(row.slides_json, []),
+    asr: parseJson(row.asr_json, []),
+    updatedAt: row.updated_at || ''
+  };
+}
+
+function mapAssignment(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    courseId: row.course_id,
+    courseName: row.course_name || '',
+    courseColor: row.course_color || '',
+    lessonId: row.lesson_id || '',
+    lessonTitle: row.lesson_title || '',
+    title: row.title,
+    description: row.description || '',
+    dueDate: row.due_date || '',
+    dueTime: row.due_time || '',
+    dueText: row.due_text || '',
+    submitMethod: row.submit_method || '',
+    source: row.source || 'manual',
+    sourceRef: row.source_ref || '',
+    evidence: row.evidence || '',
+    confidence: row.confidence || 'high',
+    completed: Number(row.completed) === 1,
+    submittedRemote: Number(row.submitted_remote) === 1,
+    attachments: parseJson(row.attachments_json, []),
+    updatedAt: row.updated_at || ''
+  };
+}
+
+function mapMaterial(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    courseId: row.course_id,
+    lessonId: row.lesson_id || '',
+    name: row.name,
+    mimeType: row.mime_type || 'application/octet-stream',
+    size: Number(row.size) || 0,
+    sha256: row.sha256 || '',
+    localPath: row.local_path || '',
+    remoteUrl: row.remote_url || '',
+    source: row.source || 'local',
+    parseStatus: row.parse_status || 'pending',
+    parserId: row.parser_id || '',
+    parts: parseJson(row.parsed_parts_json, []),
+    createdAt: row.created_at || ''
+  };
+}
+
+function mapSyncLog(row) {
+  return {
+    id: row.id,
+    startedAt: row.started_at || '',
+    finishedAt: row.finished_at || '',
+    status: row.status || 'running',
+    sources: parseJson(row.sources_json, []),
+    summary: row.summary || '',
+    details: parseJson(row.details_json, {}),
+    error: row.error || ''
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* 请求体读取                                                           */
+/* ------------------------------------------------------------------ */
+
+function readBuffer(req, limit) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    let settled = false;
+    const fail = (error) => {
+      if (settled) return;
+      settled = true;
+      reject(error);
+    };
+    req.on('data', (chunk) => {
+      if (settled) return;
+      size += chunk.length;
+      if (size > limit) {
+        fail(httpError('请求体过大', 413));
+        try {
+          req.resume();
+        } catch {
+          /* 继续丢弃剩余请求体 */
+        }
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (settled) return;
+      settled = true;
+      resolve(Buffer.concat(chunks));
+    });
+    req.on('error', (error) => fail(error));
+    req.on('aborted', () => fail(httpError('请求被中止', 400)));
+  });
+}
+
+async function readJson(req, limit = SMALL_BODY_LIMIT) {
+  const buffer = await readBuffer(req, limit);
+  if (!buffer.length) return {};
+  let parsed;
+  try {
+    parsed = JSON.parse(buffer.toString('utf8'));
+  } catch {
+    throw httpError('请求体不是合法 JSON', 400);
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw httpError('请求体需要是 JSON 对象', 400);
+  }
+  return parsed;
+}
+
+function sendJson(res, status, payload) {
+  if (res.headersSent) {
+    try {
+      res.end();
+    } catch {
+      /* 已结束 */
+    }
+    return;
+  }
+  const body = JSON.stringify(payload);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Length': Buffer.byteLength(body)
+  });
+  res.end(body);
+}
+
+/* ------------------------------------------------------------------ */
+/* 主入口                                                               */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 组装一个完整的本地 API 应用。
+ *
+ * @param {{dataDir?: string, fetchImpl?: typeof fetch, streamFn?: Function}} [options]
+ * @returns {{
+ *   handle: (req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => Promise<void>,
+ *   close: () => void,
+ *   db: any, vault: any, settingsStore: any, llmStore: any, parserStore: any,
+ *   knowledgeIndex: any, syncEngine: any, copilot: any, dataDir: string
+ * }}
+ */
+export function createAppApi({ dataDir, fetchImpl = fetch, streamFn = null } = {}) {
+  const resolvedDataDir = dataDir
+    ? path.resolve(String(dataDir))
+    : path.resolve(process.cwd(), 'data');
+  mkdirSync(resolvedDataDir, { recursive: true, mode: 0o700 });
+
+  const db = openDatabase(resolvedDataDir);
+  const settingsStore = createSettingsStore(db);
+  const vault = createVault(resolvedDataDir);
+  const llmStore = createLlmStore(db);
+  const parserStore = createParserStore(db);
+  const knowledgeIndex = createKnowledgeIndex(db);
+  const copilot = createStudyCopilot({
+    db,
+    knowledgeIndex,
+    llmStore,
+    streamFn,
+    fetchImpl
+  });
+
+  function count(sql, ...params) {
+    return Number(db.prepare(sql).get(...params)?.c) || 0;
+  }
+
+  function counts() {
+    return {
+      courses: count('SELECT COUNT(*) AS c FROM courses'),
+      lessons: count('SELECT COUNT(*) AS c FROM lessons'),
+      pendingAssignments: count('SELECT COUNT(*) AS c FROM assignments WHERE completed = 0'),
+      totalAssignments: count('SELECT COUNT(*) AS c FROM assignments'),
+      materials: count('SELECT COUNT(*) AS c FROM materials')
+    };
+  }
+
+  function recentSyncLogs(limit = 15) {
+    const safeLimit = Math.min(Math.max(Number(limit) || 15, 1), 100);
+    return db
+      .prepare('SELECT * FROM sync_logs ORDER BY started_at DESC, id DESC LIMIT ?')
+      .all(safeLimit)
+      .map(mapSyncLog);
+  }
+
+  function courseWithCounts(row) {
+    const course = mapCourse(row);
+    if (!course) return null;
+    return {
+      ...course,
+      lessonCount: count('SELECT COUNT(*) AS c FROM lessons WHERE course_id = ?', row.id),
+      pendingAssignmentCount: count(
+        'SELECT COUNT(*) AS c FROM assignments WHERE course_id = ? AND completed = 0',
+        row.id
+      ),
+      materialCount: count('SELECT COUNT(*) AS c FROM materials WHERE course_id = ?', row.id),
+      alignedLessonCount: count(
+        "SELECT COUNT(*) AS c FROM lessons WHERE course_id = ? AND note_status = 'ready'",
+        row.id
+      )
+    };
+  }
+
+  function requireCourse(courseId) {
+    const row = db.prepare('SELECT * FROM courses WHERE id = ?').get(String(courseId || ''));
+    if (!row) throw httpError('课程不存在', 404);
+    return row;
+  }
+
+  function requireLesson(lessonId) {
+    const row = db.prepare('SELECT * FROM lessons WHERE id = ?').get(String(lessonId || ''));
+    if (!row) throw httpError('课次不存在', 404);
+    return row;
+  }
+
+  function assignmentRow(assignmentId) {
+    return db
+      .prepare(
+        `SELECT a.*, c.name AS course_name, c.color AS course_color, l.title AS lesson_title
+         FROM assignments a
+         LEFT JOIN courses c ON c.id = a.course_id
+         LEFT JOIN lessons l ON l.id = a.lesson_id
+         WHERE a.id = ?`
+      )
+      .get(String(assignmentId || ''));
+  }
+
+  function assignmentRowsForLesson(lessonId) {
+    return db
+      .prepare(
+        `SELECT a.*, c.name AS course_name, c.color AS course_color, l.title AS lesson_title
+         FROM assignments a
+         LEFT JOIN courses c ON c.id = a.course_id
+         LEFT JOIN lessons l ON l.id = a.lesson_id
+         WHERE a.lesson_id = ?
+         ORDER BY a.completed ASC, a.due_date ASC, a.title ASC`
+      )
+      .all(String(lessonId || ''));
+  }
+
+  function lessonMaterials(lessonId) {
+    return db
+      .prepare('SELECT * FROM materials WHERE lesson_id = ? ORDER BY name COLLATE NOCASE, id')
+      .all(String(lessonId || ''))
+      .map((row) => ({ name: row.name, parts: parseJson(row.parsed_parts_json, []) }));
+  }
+
+  function maybeAutoExport() {
+    try {
+      const settings = settingsStore.getAll();
+      if (!settings.obsidianSync) return null;
+      const dir = text(settings.obsidianDir);
+      if (!dir) return null;
+      return exportToObsidianVault(db, dir);
+    } catch {
+      return null;
+    }
+  }
+
+  async function alignLesson(lessonId, { style = '' } = {}) {
+    const lesson = requireLesson(lessonId);
+    const course = db.prepare('SELECT * FROM courses WHERE id = ?').get(lesson.course_id);
+    if (!course) throw httpError('课程不存在', 404);
+
+    const model = llmStore.resolveForRole('align');
+    if (!model) {
+      throw httpError(
+        '尚未配置用于笔记对齐的模型，请先在设置中绑定一个 OpenAI 或 Anthropic 模型。',
+        503
+      );
+    }
+
+    const slides = parseJson(lesson.slides_json, []);
+    const segments = parseJson(lesson.asr_json, []);
+    const materials = lessonMaterials(lessonId);
+    const hasMaterialParts = materials.some(
+      (material) => Array.isArray(material.parts) && material.parts.length
+    );
+    if (
+      (!Array.isArray(slides) || !slides.length) &&
+      (!Array.isArray(segments) || !segments.length) &&
+      !hasMaterialParts
+    ) {
+      throw httpError('缺少可对齐的课件、字幕或材料内容，请先同步课件或上传材料。', 400);
+    }
+
+    const settings = settingsStore.getAll();
+    const analysis = await generateAlignedLessonNotes({
+      course,
+      lesson,
+      slides: Array.isArray(slides) ? slides : [],
+      asrSegments: Array.isArray(segments) ? segments : [],
+      materials,
+      style: style || settings.defaultNoteStyle || 'detailed',
+      llmModel: model,
+      fetchImpl
+    });
+
+    const saved = persistAlignedLessonResult(db, lessonId, lesson.course_id, analysis, {
+      modelUsed: model.model || model.name || ''
+    });
+    knowledgeIndex.rebuild();
+    return { saved, analysis };
+  }
+
+  async function afterLessonSynced(lessonId) {
+    try {
+      const lesson = db.prepare('SELECT * FROM lessons WHERE id = ?').get(String(lessonId || ''));
+      if (!lesson) return;
+      const settings = settingsStore.getAll();
+      const slides = parseJson(lesson.slides_json, []);
+      const segments = parseJson(lesson.asr_json, []);
+      const hasSpeech =
+        (Array.isArray(slides) && slides.length) || (Array.isArray(segments) && segments.length);
+
+      if (settings.autoAlignNotes && lesson.note_status !== 'ready' && hasSpeech) {
+        try {
+          const model = llmStore.resolveForRole('align');
+          if (model) {
+            const course = db.prepare('SELECT * FROM courses WHERE id = ?').get(lesson.course_id);
+            const materials = lessonMaterials(lesson.id);
+            const analysis = await generateAlignedLessonNotes({
+              course,
+              lesson,
+              slides: Array.isArray(slides) ? slides : [],
+              asrSegments: Array.isArray(segments) ? segments : [],
+              materials,
+              style: settings.defaultNoteStyle || 'detailed',
+              llmModel: model,
+              fetchImpl
+            });
+            persistAlignedLessonResult(db, lesson.id, lesson.course_id, analysis, {
+              modelUsed: model.model || model.name || ''
+            });
+          }
+        } catch {
+          /* 自动对齐失败不能影响同步本身 */
+        }
+      }
+
+      knowledgeIndex.rebuild();
+      maybeAutoExport();
+    } catch {
+      /* 索引 / 导出的失败同样不能中断同步 */
+    }
+  }
+
+  const syncEngine = createSyncEngine({
+    db,
+    vault,
+    dataDir: resolvedDataDir,
+    fetchImpl,
+    onAfterLessonSynced: afterLessonSynced
+  });
+
+  /* ------------------------------ 路由 ------------------------------ */
+
+  const routes = [];
+  function route(method, pattern, handler) {
+    routes.push({ method, pattern, handler });
+  }
+
+  route('GET', /^\/api\/bootstrap$/, async ({ res }) => {
+    sendJson(res, 200, {
+      settings: settingsStore.getAll(),
+      vault: vault.getPublicStatus(),
+      models: llmStore.listModels({ redact: true }),
+      bindings: llmStore.getBindings(),
+      parsers: parserStore.listParsers({ redact: true }),
+      syncProgress: syncEngine.getProgress(),
+      syncLogs: recentSyncLogs(15),
+      indexStats: knowledgeIndex.stats(),
+      counts: counts()
+    });
+  });
+
+  route('PUT', /^\/api\/settings$/, async ({ req, res }) => {
+    const patch = await readJson(req);
+    sendJson(res, 200, { settings: settingsStore.update(patch) });
+  });
+
+  route('POST', /^\/api\/demo\/seed$/, async ({ res }) => {
+    const seeded = seedDemoData(db);
+    knowledgeIndex.rebuild();
+    sendJson(res, 200, {
+      ok: true,
+      counts: {
+        ...counts(),
+        // 前端演示提示会直接读 counts.assignments（总数），与 bootstrap 的
+        // totalAssignments 同义；两个名字都保留，避免调用方混淆。
+        assignments: seeded.assignments
+      }
+    });
+  });
+
+  route('POST', /^\/api\/demo\/clear$/, async ({ res }) => {
+    clearDemoData(db);
+    knowledgeIndex.rebuild();
+    sendJson(res, 200, { ok: true });
+  });
+
+  route('PUT', /^\/api\/zju\/credentials$/, async ({ req, res }) => {
+    const body = await readJson(req);
+    if (body.identityType !== undefined && !IDENTITY_TYPES.includes(text(body.identityType))) {
+      throw httpError("identityType 仅支持 'yjsy' 或 'zdbk'", 400);
+    }
+    vault.setCredentials({ username: body.username, password: body.password });
+    if (body.identityType !== undefined) {
+      settingsStore.update({ identityType: text(body.identityType) });
+    }
+    sendJson(res, 200, {
+      vault: vault.getPublicStatus(),
+      settings: settingsStore.getAll()
+    });
+  });
+
+  route('DELETE', /^\/api\/zju\/credentials$/, async ({ res }) => {
+    vault.clearCredentials();
+    sendJson(res, 200, { vault: vault.getPublicStatus() });
+  });
+
+  route('POST', /^\/api\/zju\/test$/, async ({ req, res }) => {
+    const body = await readJson(req);
+    if (body.identityType !== undefined && !IDENTITY_TYPES.includes(text(body.identityType))) {
+      throw httpError("identityType 仅支持 'yjsy' 或 'zdbk'", 400);
+    }
+    const username = text(body.username);
+    const password = text(body.password);
+    if (username && password) {
+      vault.setCredentials({ username, password });
+    }
+    if (body.identityType !== undefined) {
+      settingsStore.update({ identityType: text(body.identityType) });
+    }
+    const result = await syncEngine.testConnection({
+      username,
+      password,
+      identityType: text(body.identityType),
+      authcode: text(body.authcode),
+      execution: text(body.execution)
+    });
+    sendJson(res, 200, result);
+  });
+
+  route('POST', /^\/api\/zju\/sync$/, async ({ req, res }) => {
+    const body = await readJson(req);
+    const options = {
+      sources: body.sources,
+      authcode: text(body.authcode),
+      execution: text(body.execution),
+      autoAlign: body.autoAlign === undefined ? true : booleanFlag(body.autoAlign, true)
+    };
+
+    if (body.async === true) {
+      if (syncEngine.isRunning()) {
+        sendJson(res, 200, {
+          ok: true,
+          started: false,
+          progress: syncEngine.getProgress()
+        });
+        return;
+      }
+      const task = syncEngine
+        .runSync(options)
+        .then(() => {
+          knowledgeIndex.rebuild();
+          maybeAutoExport();
+        })
+        .catch(() => null);
+      void task;
+      sendJson(res, 200, {
+        ok: true,
+        started: true,
+        progress: syncEngine.getProgress()
+      });
+      return;
+    }
+
+    const result = await syncEngine.runSync(options);
+    knowledgeIndex.rebuild();
+    maybeAutoExport();
+    sendJson(res, 200, result);
+  });
+
+  route('GET', /^\/api\/zju\/sync\/status$/, async ({ res }) => {
+    sendJson(res, 200, {
+      progress: syncEngine.getProgress(),
+      logs: recentSyncLogs(20)
+    });
+  });
+
+  route('GET', /^\/api\/models$/, async ({ res }) => {
+    sendJson(res, 200, {
+      models: llmStore.listModels({ redact: true }),
+      bindings: llmStore.getBindings()
+    });
+  });
+
+  route('POST', /^\/api\/models$/, async ({ req, res }) => {
+    const body = await readJson(req);
+    const model = llmStore.upsertModel(body);
+    sendJson(res, 200, {
+      model,
+      models: llmStore.listModels({ redact: true }),
+      bindings: llmStore.getBindings()
+    });
+  });
+
+  route('PUT', /^\/api\/models\/bindings$/, async ({ req, res }) => {
+    const body = await readJson(req);
+    sendJson(res, 200, { bindings: llmStore.setBindings(body) });
+  });
+
+  route('POST', /^\/api\/models\/test$/, async ({ req, res }) => {
+    const body = await readJson(req);
+    const modelId = text(body.modelId);
+    let provider;
+    if (modelId) {
+      const model = llmStore.getModel(modelId, { redact: false });
+      if (!model) throw httpError('模型不存在', 404);
+      provider = model;
+    } else {
+      if (!text(body.protocol) || !text(body.baseUrl) || !text(body.model)) {
+        throw httpError('请提供 modelId，或完整的 protocol / baseUrl / model', 400);
+      }
+      provider = {
+        id: 'inline-test',
+        name: text(body.name) || '临时测试模型',
+        protocol: text(body.protocol),
+        baseUrl: text(body.baseUrl),
+        apiKey: String(body.apiKey || ''),
+        model: text(body.model),
+        maxTokens: Number(body.maxTokens) || 1024,
+        temperature: null,
+        timeoutMs: 15000,
+        supportsVision: false
+      };
+    }
+
+    const result = await testModelConnection(provider, { fetchImpl });
+    if (modelId) {
+      try {
+        llmStore.updateStatus(
+          modelId,
+          result.ok ? `ok · ${result.latencyMs}ms` : `失败：${result.error || '连接失败'}`
+        );
+      } catch {
+        /* 状态写入失败不影响测试结果 */
+      }
+    }
+    sendJson(res, 200, {
+      ok: result.ok === true,
+      latencyMs: Number(result.latencyMs) || 0,
+      model: result.model || '',
+      protocol: result.protocol || '',
+      reply: result.reply || '',
+      error: result.ok ? '' : String(result.error || '连接失败')
+    });
+  });
+
+  route('DELETE', /^\/api\/models\/([^/]+)$/, async ({ res, params }) => {
+    llmStore.deleteModel(decodeSegment(params[0]));
+    sendJson(res, 200, {
+      ok: true,
+      models: llmStore.listModels({ redact: true }),
+      bindings: llmStore.getBindings()
+    });
+  });
+
+  route('GET', /^\/api\/parsers$/, async ({ res }) => {
+    sendJson(res, 200, { parsers: parserStore.listParsers({ redact: true }) });
+  });
+
+  route('POST', /^\/api\/parsers$/, async ({ req, res }) => {
+    const body = await readJson(req);
+    const parser = parserStore.upsertParser(body);
+    sendJson(res, 200, {
+      parser,
+      parsers: parserStore.listParsers({ redact: true })
+    });
+  });
+
+  route('DELETE', /^\/api\/parsers\/([^/]+)$/, async ({ res, params }) => {
+    parserStore.deleteParser(decodeSegment(params[0]));
+    sendJson(res, 200, {
+      ok: true,
+      parsers: parserStore.listParsers({ redact: true })
+    });
+  });
+
+  route('GET', /^\/api\/courses$/, async ({ res }) => {
+    const rows = db.prepare('SELECT * FROM courses ORDER BY name COLLATE NOCASE, id').all();
+    sendJson(res, 200, { courses: rows.map(courseWithCounts) });
+  });
+
+  route('POST', /^\/api\/courses$/, async ({ req, res }) => {
+    const body = await readJson(req);
+    const name = text(body.name);
+    if (!name) throw httpError('请填写课程名称', 400);
+
+    let credits = null;
+    if (body.credits !== undefined && body.credits !== null && body.credits !== '') {
+      credits = Number(body.credits);
+      if (!Number.isFinite(credits)) throw httpError('学分需要是数字', 400);
+    }
+    const schedule = body.schedule === undefined ? [] : body.schedule;
+    if (!Array.isArray(schedule)) throw httpError('上课时间需要是数组', 400);
+    const rules = body.rules === undefined ? {} : body.rules;
+    if (!rules || typeof rules !== 'object' || Array.isArray(rules)) {
+      throw httpError('课程要求需要是对象', 400);
+    }
+
+    const id = `course_${randomUUID().slice(0, 12)}`;
+    const timestamp = nowIso();
+    db.prepare(
+      `INSERT INTO courses(
+         id, name, code, teacher, semester, campus, location, credits, color,
+         source_ids, schedule_json, rules_json, source_locked, is_demo,
+         last_synced_at, updated_at
+       ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,0,0,'',?)`
+    ).run(
+      id,
+      name,
+      text(body.code),
+      text(body.teacher),
+      text(body.semester),
+      text(body.campus),
+      text(body.location),
+      credits,
+      text(body.color) || '#1D5BBF',
+      JSON.stringify({}),
+      JSON.stringify(schedule),
+      JSON.stringify(rules),
+      timestamp
+    );
+
+    knowledgeIndex.rebuild();
+    const row = db.prepare('SELECT * FROM courses WHERE id = ?').get(id);
+    sendJson(res, 200, { course: courseWithCounts(row) });
+  });
+
+  route('GET', /^\/api\/courses\/([^/]+)\/markdown$/, async ({ res, params }) => {
+    const course = requireCourse(decodeSegment(params[0]));
+    const lessons = db
+      .prepare('SELECT * FROM lessons WHERE course_id = ? ORDER BY date, index_num')
+      .all(course.id);
+    const assignments = db
+      .prepare(
+        "SELECT * FROM assignments WHERE course_id = ? ORDER BY CASE WHEN due_date = '' THEN 1 ELSE 0 END, due_date, due_time"
+      )
+      .all(course.id);
+    const materials = db
+      .prepare('SELECT * FROM materials WHERE course_id = ? ORDER BY name')
+      .all(course.id);
+    const markdown = renderCourseBundleMarkdown(course, lessons, assignments, materials);
+    sendJson(res, 200, {
+      filename: `${sanitizeFilename(course.name, '课程')}-课程包.md`,
+      markdown
+    });
+  });
+
+  route('GET', /^\/api\/courses\/([^/]+)$/, async ({ res, params }) => {
+    const course = requireCourse(decodeSegment(params[0]));
+    const lessons = db
+      .prepare('SELECT * FROM lessons WHERE course_id = ? ORDER BY date, index_num')
+      .all(course.id);
+    const assignments = db
+      .prepare(
+        `SELECT a.*, c.name AS course_name, c.color AS course_color, l.title AS lesson_title
+         FROM assignments a
+         LEFT JOIN courses c ON c.id = a.course_id
+         LEFT JOIN lessons l ON l.id = a.lesson_id
+         WHERE a.course_id = ?
+         ORDER BY a.completed ASC, CASE WHEN a.due_date = '' THEN 1 ELSE 0 END, a.due_date, a.due_time`
+      )
+      .all(course.id);
+    const materials = db
+      .prepare('SELECT * FROM materials WHERE course_id = ? ORDER BY name COLLATE NOCASE, id')
+      .all(course.id);
+    sendJson(res, 200, {
+      course: courseWithCounts(course),
+      lessons: lessons.map(mapLesson),
+      assignments: assignments.map(mapAssignment),
+      materials: materials.map(mapMaterial)
+    });
+  });
+
+  route('PATCH', /^\/api\/courses\/([^/]+)$/, async ({ req, res, params }) => {
+    const course = requireCourse(decodeSegment(params[0]));
+    const body = await readJson(req);
+    const updates = [];
+    const values = [];
+
+    const setField = (column, value) => {
+      updates.push(`${column} = ?`);
+      values.push(value);
+    };
+
+    if (body.name !== undefined) {
+      const name = text(body.name);
+      if (!name) throw httpError('请填写课程名称', 400);
+      setField('name', name);
+    }
+    for (const [key, column] of [
+      ['code', 'code'],
+      ['teacher', 'teacher'],
+      ['semester', 'semester'],
+      ['campus', 'campus'],
+      ['location', 'location']
+    ]) {
+      if (body[key] !== undefined) setField(column, text(body[key]));
+    }
+    if (body.color !== undefined) setField('color', text(body.color) || '#1D5BBF');
+    if (body.credits !== undefined) {
+      let credits = null;
+      if (body.credits !== null && body.credits !== '') {
+        credits = Number(body.credits);
+        if (!Number.isFinite(credits)) throw httpError('学分需要是数字', 400);
+      }
+      setField('credits', credits);
+    }
+    if (body.schedule !== undefined) {
+      if (!Array.isArray(body.schedule)) throw httpError('上课时间需要是数组', 400);
+      setField('schedule_json', JSON.stringify(body.schedule));
+    }
+    if (body.rules !== undefined) {
+      if (!body.rules || typeof body.rules !== 'object' || Array.isArray(body.rules)) {
+        throw httpError('课程要求需要是对象', 400);
+      }
+      setField('rules_json', JSON.stringify(body.rules));
+    }
+
+    if (updates.length) {
+      db.prepare(
+        `UPDATE courses SET ${updates.join(', ')}, updated_at = ? WHERE id = ?`
+      ).run(...values, nowIso(), course.id);
+      knowledgeIndex.rebuild();
+    }
+    const row = db.prepare('SELECT * FROM courses WHERE id = ?').get(course.id);
+    sendJson(res, 200, { course: courseWithCounts(row) });
+  });
+
+  route('DELETE', /^\/api\/courses\/([^/]+)$/, async ({ res, params }) => {
+    const course = requireCourse(decodeSegment(params[0]));
+    db.prepare('DELETE FROM courses WHERE id = ?').run(course.id);
+    knowledgeIndex.rebuild();
+    sendJson(res, 200, { ok: true });
+  });
+
+  route('POST', /^\/api\/courses\/([^/]+)\/lessons$/, async ({ req, res, params }) => {
+    const course = requireCourse(decodeSegment(params[0]));
+    const body = await readJson(req);
+
+    const maxIndex =
+      Number(
+        db
+          .prepare('SELECT MAX(index_num) AS max_index FROM lessons WHERE course_id = ?')
+          .get(course.id)?.max_index
+      ) || 0;
+    let indexNum = Number(body.indexNum ?? body.index_num);
+    if (!Number.isFinite(indexNum) || indexNum <= 0) indexNum = maxIndex + 1;
+    indexNum = Math.round(indexNum);
+
+    const lessonId = `lesson_${randomUUID().slice(0, 12)}`;
+    const timestamp = nowIso();
+    db.prepare(
+      `INSERT INTO lessons(
+         id, course_id, index_num, title, date, start_time, end_time, location,
+         lecturer, zhiyun_course_id, zhiyun_sub_id, replay_url, asr_status,
+         ppt_status, note_status, summary, notes_json, slides_json, asr_json,
+         updated_at
+       ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'none','none','none','','{}','[]','[]',?)`
+    ).run(
+      lessonId,
+      course.id,
+      indexNum,
+      text(body.title) || `第 ${indexNum} 讲`,
+      text(body.date),
+      text(body.startTime ?? body.start_time),
+      text(body.endTime ?? body.end_time),
+      text(body.location),
+      text(body.lecturer),
+      text(body.zhiyunCourseId ?? body.zhiyun_course_id),
+      text(body.zhiyunSubId ?? body.zhiyun_sub_id),
+      text(body.replayUrl ?? body.replay_url),
+      timestamp
+    );
+
+    knowledgeIndex.rebuild();
+    const row = db.prepare('SELECT * FROM lessons WHERE id = ?').get(lessonId);
+    sendJson(res, 200, { lesson: mapLesson(row) });
+  });
+
+  route('GET', /^\/api\/lessons\/([^/]+)\/markdown$/, async ({ res, params }) => {
+    const lesson = requireLesson(decodeSegment(params[0]));
+    const course = db.prepare('SELECT * FROM courses WHERE id = ?').get(lesson.course_id);
+    if (!course) throw httpError('课程不存在', 404);
+    const assignments = db
+      .prepare('SELECT * FROM assignments WHERE lesson_id = ? ORDER BY due_date, due_time')
+      .all(lesson.id);
+    const markdown = renderLessonMarkdown(course, lesson, assignments);
+    sendJson(res, 200, {
+      filename: `${sanitizeFilename(course.name, '课程')}-${String(lesson.index_num || 1).padStart(
+        2,
+        '0'
+      )}-${sanitizeFilename(lesson.title, '课次')}.md`,
+      markdown
+    });
+  });
+
+  route('POST', /^\/api\/lessons\/([^/]+)\/align$/, async ({ req, res, params }) => {
+    const lessonId = decodeSegment(params[0]);
+    requireLesson(lessonId);
+    const body = await readJson(req);
+    const { analysis } = await alignLesson(lessonId, { style: text(body.style) });
+    const lesson = db.prepare('SELECT * FROM lessons WHERE id = ?').get(lessonId);
+    const assignments = assignmentRowsForLesson(lessonId);
+    sendJson(res, 200, {
+      ok: true,
+      lesson: mapLesson(lesson),
+      analysis,
+      assignments: assignments.map(mapAssignment)
+    });
+  });
+
+  route('GET', /^\/api\/lessons\/([^/]+)$/, async ({ res, params }) => {
+    const lesson = requireLesson(decodeSegment(params[0]));
+    const course = db.prepare('SELECT * FROM courses WHERE id = ?').get(lesson.course_id);
+    const assignments = assignmentRowsForLesson(lesson.id);
+    const materials = db
+      .prepare('SELECT * FROM materials WHERE lesson_id = ? ORDER BY name COLLATE NOCASE, id')
+      .all(lesson.id);
+    sendJson(res, 200, {
+      lesson: mapLesson(lesson),
+      course: mapCourse(course),
+      assignments: assignments.map(mapAssignment),
+      materials: materials.map(mapMaterial)
+    });
+  });
+
+  route('GET', /^\/api\/assignments$/, async ({ res }) => {
+    const rows = db
+      .prepare(
+        `SELECT a.*, c.name AS course_name, c.color AS course_color, l.title AS lesson_title
+         FROM assignments a
+         LEFT JOIN courses c ON c.id = a.course_id
+         LEFT JOIN lessons l ON l.id = a.lesson_id
+         ORDER BY a.completed ASC, a.due_date ASC, a.due_time ASC, a.title ASC`
+      )
+      .all();
+    sendJson(res, 200, { assignments: rows.map(mapAssignment) });
+  });
+
+  route('POST', /^\/api\/assignments$/, async ({ req, res }) => {
+    const body = await readJson(req);
+    const courseId = text(body.courseId ?? body.course_id);
+    if (!courseId) throw httpError('请选择课程', 400);
+    requireCourse(courseId);
+
+    const title = text(body.title);
+    if (!title) throw httpError('请填写作业标题', 400);
+
+    const lessonId = text(body.lessonId ?? body.lesson_id);
+    if (lessonId) {
+      const lesson = db
+        .prepare('SELECT id FROM lessons WHERE id = ? AND course_id = ?')
+        .get(lessonId, courseId);
+      if (!lesson) throw httpError('课次不属于该课程', 400);
+    }
+
+    const source = ASSIGNMENT_SOURCES.includes(text(body.source))
+      ? text(body.source)
+      : 'manual';
+    const id = `asg_${randomUUID().slice(0, 12)}`;
+    const timestamp = nowIso();
+    db.prepare(
+      `INSERT INTO assignments(
+         id, course_id, lesson_id, title, description, due_date, due_time,
+         due_text, submit_method, source, source_ref, evidence, confidence,
+         completed, submitted_remote, attachments_json, updated_at
+       ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,0,0,?,?)`
+    ).run(
+      id,
+      courseId,
+      lessonId,
+      title,
+      text(body.description),
+      text(body.dueDate ?? body.due_date),
+      text(body.dueTime ?? body.due_time),
+      text(body.dueText ?? body.due_text),
+      text(body.submitMethod ?? body.submit_method),
+      source,
+      text(body.sourceRef ?? body.source_ref),
+      text(body.evidence),
+      text(body.confidence) || 'high',
+      JSON.stringify(Array.isArray(body.attachments) ? body.attachments : []),
+      timestamp
+    );
+
+    knowledgeIndex.rebuild();
+    sendJson(res, 200, { assignment: mapAssignment(assignmentRow(id)) });
+  });
+
+  route('PATCH', /^\/api\/assignments\/([^/]+)$/, async ({ req, res, params }) => {
+    const id = decodeSegment(params[0]);
+    const current = db.prepare('SELECT * FROM assignments WHERE id = ?').get(id);
+    if (!current) throw httpError('作业不存在', 404);
+    const body = await readJson(req);
+
+    const updates = [];
+    const values = [];
+    const setField = (column, value) => {
+      updates.push(`${column} = ?`);
+      values.push(value);
+    };
+
+    if (body.completed !== undefined) setField('completed', booleanFlag(body.completed) ? 1 : 0);
+    if (body.title !== undefined) {
+      const title = text(body.title);
+      if (!title) throw httpError('请填写作业标题', 400);
+      setField('title', title);
+    }
+    if (body.description !== undefined) setField('description', text(body.description));
+    if (body.dueDate !== undefined || body.due_date !== undefined) {
+      setField('due_date', text(body.dueDate ?? body.due_date));
+    }
+    if (body.dueTime !== undefined || body.due_time !== undefined) {
+      setField('due_time', text(body.dueTime ?? body.due_time));
+    }
+    if (body.dueText !== undefined || body.due_text !== undefined) {
+      setField('due_text', text(body.dueText ?? body.due_text));
+    }
+    if (body.submitMethod !== undefined || body.submit_method !== undefined) {
+      setField('submit_method', text(body.submitMethod ?? body.submit_method));
+    }
+    if (body.lessonId !== undefined || body.lesson_id !== undefined) {
+      const lessonId = text(body.lessonId ?? body.lesson_id);
+      if (lessonId) {
+        const lesson = db
+          .prepare('SELECT id FROM lessons WHERE id = ? AND course_id = ?')
+          .get(lessonId, current.course_id);
+        if (!lesson) throw httpError('课次不属于该课程', 400);
+      }
+      setField('lesson_id', lessonId);
+    }
+
+    if (updates.length) {
+      db.prepare(
+        `UPDATE assignments SET ${updates.join(', ')}, updated_at = ? WHERE id = ?`
+      ).run(...values, nowIso(), id);
+      knowledgeIndex.rebuild();
+    }
+    sendJson(res, 200, { assignment: mapAssignment(assignmentRow(id)) });
+  });
+
+  route('DELETE', /^\/api\/assignments\/([^/]+)$/, async ({ res, params }) => {
+    const id = decodeSegment(params[0]);
+    const current = db.prepare('SELECT id FROM assignments WHERE id = ?').get(id);
+    if (!current) throw httpError('作业不存在', 404);
+    db.prepare('DELETE FROM assignments WHERE id = ?').run(id);
+    knowledgeIndex.rebuild();
+    sendJson(res, 200, { ok: true });
+  });
+
+  route('POST', /^\/api\/courses\/([^/]+)\/materials$/, async ({ req, res, params }) => {
+    const course = requireCourse(decodeSegment(params[0]));
+    const body = await readJson(req, MATERIAL_BODY_LIMIT);
+
+    const name = text(body.name);
+    if (!name) throw httpError('请填写材料文件名', 400);
+
+    let buffer;
+    if (typeof body.contentBase64 === 'string' && body.contentBase64.trim()) {
+      buffer = Buffer.from(body.contentBase64, 'base64');
+    } else if (typeof body.textContent === 'string') {
+      buffer = Buffer.from(body.textContent, 'utf8');
+    } else {
+      throw httpError('缺少文件内容（contentBase64 或 textContent）', 400);
+    }
+    if (buffer.length > MATERIAL_BODY_LIMIT) throw httpError('文件超过 100 MiB 上限', 413);
+
+    let lessonId = text(body.lessonId ?? body.lesson_id);
+    let createdLesson = null;
+    if (lessonId) {
+      const lesson = db
+        .prepare('SELECT * FROM lessons WHERE id = ? AND course_id = ?')
+        .get(lessonId, course.id);
+      if (!lesson) throw httpError('课次不存在或不属于该课程', 404);
+    } else if (text(body.lessonTitle ?? body.lesson_title)) {
+      const maxIndex =
+        Number(
+          db
+            .prepare('SELECT MAX(index_num) AS max_index FROM lessons WHERE course_id = ?')
+            .get(course.id)?.max_index
+        ) || 0;
+      const newLessonId = `lesson_${randomUUID().slice(0, 12)}`;
+      db.prepare(
+        `INSERT INTO lessons(
+           id, course_id, index_num, title, date, start_time, end_time, location,
+           lecturer, zhiyun_course_id, zhiyun_sub_id, replay_url, asr_status,
+           ppt_status, note_status, summary, notes_json, slides_json, asr_json,
+           updated_at
+         ) VALUES(?,?,?,?,?,?,'','','','','','','none','none','none','','{}','[]','[]',?)`
+      ).run(
+        newLessonId,
+        course.id,
+        maxIndex + 1,
+        text(body.lessonTitle ?? body.lesson_title),
+        text(body.lessonDate ?? body.lesson_date),
+        '',
+        nowIso()
+      );
+      lessonId = newLessonId;
+      createdLesson = db.prepare('SELECT * FROM lessons WHERE id = ?').get(newLessonId);
+    }
+
+    const sha256 = createHash('sha256').update(buffer).digest('hex');
+    const filesDir = path.join(resolvedDataDir, 'files');
+    mkdirSync(filesDir, { recursive: true, mode: 0o700 });
+    const filePath = path.join(filesDir, sha256);
+    if (!existsSync(filePath)) {
+      writeFileSync(filePath, buffer, { mode: 0o600 });
+    }
+
+    const extraction = await extractFile(filePath, name, {
+      parserStore,
+      llmStore,
+      fetchImpl
+    });
+    const parts = Array.isArray(extraction?.parts) ? extraction.parts : [];
+    const parseStatus = extraction?.status === 'ready' ? 'ready' : 'unavailable';
+    const materialId = `material_${randomUUID().slice(0, 12)}`;
+    const mimeType = text(body.mimeType) || guessMime(name);
+    const timestamp = nowIso();
+
+    db.prepare(
+      `INSERT INTO materials(
+         id, course_id, lesson_id, name, mime_type, size, sha256, local_path,
+         remote_url, source, parse_status, parser_id, parsed_parts_json, created_at
+       ) VALUES(?,?,?,?,?,?,?,?,'','local',?,?,?,?)`
+    ).run(
+      materialId,
+      course.id,
+      lessonId,
+      name,
+      mimeType,
+      buffer.length,
+      sha256,
+      filePath,
+      parseStatus,
+      text(extraction?.parserId),
+      JSON.stringify(parts),
+      timestamp
+    );
+
+    knowledgeIndex.rebuild();
+
+    if (body.autoAlign === true && lessonId) {
+      try {
+        if (llmStore.resolveForRole('align')) {
+          await alignLesson(lessonId);
+        }
+      } catch {
+        /* 自动对齐失败绝不能影响上传结果 */
+      }
+    }
+
+    const row = db.prepare('SELECT * FROM materials WHERE id = ?').get(materialId);
+    const lessonRow = createdLesson
+      ? db.prepare('SELECT * FROM lessons WHERE id = ?').get(createdLesson.id)
+      : null;
+    sendJson(res, 200, {
+      ok: true,
+      material: mapMaterial(row),
+      ...(lessonRow ? { lesson: mapLesson(lessonRow) } : {})
+    });
+  });
+
+  route('GET', /^\/api\/materials\/([^/]+)\/download$/, async ({ res, params }) => {
+    const material = db
+      .prepare('SELECT * FROM materials WHERE id = ?')
+      .get(decodeSegment(params[0]));
+    if (!material) throw httpError('材料不存在', 404);
+    const localPath = text(material.local_path);
+    if (!localPath) throw httpError('该材料没有本地文件，可通过原始链接访问', 404);
+    if (!existsSync(localPath)) throw httpError('本地文件已丢失', 404);
+    const stat = statSync(localPath);
+    if (!stat.isFile()) throw httpError('本地文件不可读取', 404);
+
+    res.writeHead(200, {
+      'Content-Type': material.mime_type || 'application/octet-stream',
+      'Content-Length': stat.size,
+      'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(
+        material.name || 'download'
+      )}`,
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'no-store'
+    });
+    const stream = createReadStream(localPath);
+    stream.on('error', () => {
+      try {
+        res.destroy();
+      } catch {
+        /* 已关闭 */
+      }
+    });
+    stream.pipe(res);
+  });
+
+  route('GET', /^\/api\/copilot\/history$/, async ({ res }) => {
+    const rows = db
+      .prepare('SELECT * FROM copilot_messages ORDER BY created_at ASC, rowid ASC')
+      .all();
+    sendJson(res, 200, {
+      messages: rows.map((row) => ({
+        id: row.id,
+        sessionId: row.session_id || 'default',
+        role: row.role,
+        content: row.content,
+        citations: parseJson(row.citations_json, []),
+        scope: parseJson(row.scope_json, {}),
+        createdAt: row.created_at || ''
+      }))
+    });
+  });
+
+  route('DELETE', /^\/api\/copilot\/history$/, async ({ res }) => {
+    db.prepare('DELETE FROM copilot_messages').run();
+    sendJson(res, 200, { ok: true });
+  });
+
+  route('POST', /^\/api\/copilot\/chat$/, async ({ req, res }) => {
+    const body = await readJson(req, SMALL_BODY_LIMIT);
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-store',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no'
+    });
+    res.flushHeaders?.();
+
+    const controller = new AbortController();
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        try {
+          controller.abort();
+        } catch {
+          /* 已中止 */
+        }
+      }
+    });
+
+    const emit = (event) => {
+      if (res.writableEnded || res.destroyed) return;
+      try {
+        res.write(`data: ${JSON.stringify(event)}\n\n`);
+      } catch {
+        /* 客户端断开 */
+      }
+    };
+
+    try {
+      await copilot.ask({
+        messages: Array.isArray(body.messages) ? body.messages : [],
+        scope: body.scope ?? null,
+        sessionId: text(body.sessionId) || 'default',
+        signal: controller.signal,
+        emit
+      });
+    } catch (error) {
+      emit({ type: 'error', message: String(error?.message || '生成回答失败') });
+    } finally {
+      if (!res.writableEnded) {
+        try {
+          res.end();
+        } catch {
+          /* 已关闭 */
+        }
+      }
+    }
+  });
+
+  route('GET', /^\/api\/copilot\/evidence\/([^/]+)$/, async ({ res, params }) => {
+    const evidence = knowledgeIndex.getEvidence(decodeSegment(params[0]));
+    if (!evidence) throw httpError('引用不存在', 404);
+    sendJson(res, 200, { evidence });
+  });
+
+  route('GET', /^\/api\/export\/ics$/, async ({ res, url }) => {
+    const courseIds = (url.searchParams.get('courseId') || url.searchParams.get('courseIds') || '')
+      .split(',')
+      .map((item) => item.trim())
+      .filter(Boolean);
+    const includeAssignments = url.searchParams.has('includeAssignments')
+      ? booleanFlag(url.searchParams.get('includeAssignments'), true)
+      : true;
+    const ics = exportScheduleToIcs(db, { courseIds, includeAssignments });
+    res.writeHead(200, {
+      'Content-Type': 'text/calendar; charset=utf-8',
+      'Content-Disposition': 'attachment; filename="study-copilot.ics"',
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Length': Buffer.byteLength(ics)
+    });
+    res.end(ics);
+  });
+
+  route('POST', /^\/api\/export\/obsidian$/, async ({ req, res }) => {
+    const body = await readJson(req);
+    const settings = settingsStore.getAll();
+    const vaultDir = text(body.vaultDir ?? body.vault_dir) || text(settings.obsidianDir);
+    if (!vaultDir) throw httpError('尚未配置 Obsidian 库目录', 400);
+    const courseIds = Array.isArray(body.courseIds)
+      ? body.courseIds.map((item) => text(item)).filter(Boolean)
+      : [];
+    const result = exportToObsidianVault(db, vaultDir, { courseIds });
+    sendJson(res, 200, {
+      ok: true,
+      vaultDir: result.vaultDir,
+      filesWritten: result.filesWritten
+    });
+  });
+
+  /* ---------------------------- 请求分发 ---------------------------- */
+
+  function isCrossSite(req) {
+    const origin = req.headers.origin;
+    if (!origin) return false;
+    let originHost = '';
+    try {
+      originHost = new URL(origin).host;
+    } catch {
+      return true;
+    }
+    return originHost !== req.headers.host;
+  }
+
+  async function handle(req, res) {
+    let url;
+    try {
+      url = new URL(req.url || '/', 'http://localhost');
+    } catch {
+      sendJson(res, 400, { error: '请求地址不合法' });
+      return;
+    }
+
+    const pathname = url.pathname;
+    const method = String(req.method || 'GET').toUpperCase();
+
+    if (!pathname.startsWith('/api/')) {
+      sendJson(res, 404, { error: '接口不存在' });
+      return;
+    }
+
+    if (MUTATING_METHODS.has(method) && isCrossSite(req)) {
+      sendJson(res, 403, { error: '跨站请求被拒绝' });
+      return;
+    }
+
+    for (const entry of routes) {
+      if (entry.method !== method) continue;
+      const match = entry.pattern.exec(pathname);
+      if (!match) continue;
+      const params = match.slice(1).map(decodeSegment);
+      try {
+        await entry.handler({ req, res, url, params });
+      } catch (error) {
+        const status = Number(error?.status) || 500;
+        const message = error?.message || '服务器内部错误';
+        if (res.headersSent) {
+          try {
+            res.end();
+          } catch {
+            /* 已结束 */
+          }
+        } else {
+          sendJson(res, status, { error: message });
+        }
+      }
+      return;
+    }
+
+    sendJson(res, 404, { error: '接口不存在' });
+  }
+
+  let closed = false;
+  function close() {
+    if (closed) return;
+    closed = true;
+    try {
+      db.close();
+    } catch {
+      /* 已关闭 */
+    }
+  }
+
+  return {
+    handle,
+    close,
+    db,
+    vault,
+    settingsStore,
+    llmStore,
+    parserStore,
+    knowledgeIndex,
+    syncEngine,
+    copilot,
+    dataDir: resolvedDataDir
+  };
+}
+
+export default createAppApi;
