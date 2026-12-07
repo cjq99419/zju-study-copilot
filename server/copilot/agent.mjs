@@ -208,6 +208,7 @@ export function createStudyCopilot({
   llmStore = null,
   streamFn = null,
   llmModel = null,
+  fetchImpl = undefined,
   maxSteps = DEFAULT_MAX_STEPS,
   timeoutMs = DEFAULT_TIMEOUT_MS,
   systemPrompt = COPILOT_SYSTEM_PROMPT
@@ -568,7 +569,8 @@ export function createStudyCopilot({
           tools: TOOLS,
           maxTokens: model.maxTokens ?? 4096,
           signal: combinedSignal,
-          onTextDelta
+          onTextDelta,
+          ...(fetchImpl ? { fetchImpl } : {})
         };
         // temperature 未配置时不要传 null，避免严格的上游接口报参数错误。
         if (model.temperature !== null && model.temperature !== undefined) request.temperature = model.temperature;
