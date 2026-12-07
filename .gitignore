@@ -1,0 +1,14 @@
+node_modules/
+data/
+.data/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+vault.enc
+vault.key
+.env
+.env.local
+.DS_Store
+__pycache__/
+*.pyc
+coverage/
