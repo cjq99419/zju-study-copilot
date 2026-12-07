@@ -427,11 +427,14 @@ export async function fetchWithJar(
     }
 
     if (typeof stopAt === 'function' && stopAt(nextUrl)) {
+      try { res.body?.cancel?.(); } catch {}
       return {res, url: currentUrl, nextUrl, hops};
     }
     if (hops >= MAX_REDIRECTS) {
+      try { res.body?.cancel?.(); } catch {}
       return {res, url: currentUrl, nextUrl, hops};
     }
+    try { res.body?.cancel?.(); } catch {}
 
     hops += 1;
     if (status === 302 || status === 303) {

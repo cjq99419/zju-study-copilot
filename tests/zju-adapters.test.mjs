@@ -543,6 +543,65 @@ describe('loginZjuam', () => {
     assert.equal(result.message, '学号或密码不正确');
     assert.equal(fetchImpl.calls.length, 3);
   });
+
+  it('ignores CSS-hidden kaptcha/sendsms placeholders on real ZJUAM HTML', async () => {
+    const realLoginShell =
+      '<form>' +
+      '<input type="button" id="sendsms" value="获取动态口令" style="display:none" />' +
+      '<div class="code" id="kaptcha"><img id="yzmPic" onclick="refreshCode();" /></div>' +
+      '<input type="hidden" name="execution" value="exec-real-1">' +
+      '</form>';
+
+    const okFetch = routedFetch([
+      [
+        (url, init) => url.includes('/cas/login') && init.method !== 'POST',
+        response({status: 200, body: realLoginShell}),
+      ],
+      ['/cas/v2/getPubKey', response({json: {modulus: '0CA1', exponent: '11'}})],
+      [
+        (url, init) => url.includes('/cas/login') && init.method === 'POST',
+        response({
+          status: 200,
+          body: '<html>ok</html>',
+          headers: {'set-cookie': ['iPlanetDirectoryPro=real-ticket; Domain=.zju.edu.cn; Path=/']},
+        }),
+      ],
+    ]);
+
+    const okJar = new CookieJar();
+    const okRes = await loginZjuam(okJar, {
+      username: '22500001',
+      password: 'secret',
+      fetchImpl: okFetch,
+    });
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.status, 'authenticated');
+
+    const failFetch = routedFetch([
+      [
+        (url, init) => url.includes('/cas/login') && init.method !== 'POST',
+        response({status: 200, body: realLoginShell}),
+      ],
+      ['/cas/v2/getPubKey', response({json: {modulus: '0CA1', exponent: '11'}})],
+      [
+        (url, init) => url.includes('/cas/login') && init.method === 'POST',
+        response({
+          status: 200,
+          body: `${realLoginShell}<span id="errormsg">用户名或密码错误</span>`,
+        }),
+      ],
+    ]);
+
+    const failJar = new CookieJar();
+    const failRes = await loginZjuam(failJar, {
+      username: '22500001',
+      password: 'wrong',
+      fetchImpl: failFetch,
+    });
+    assert.equal(failRes.ok, false);
+    assert.equal(failRes.status, 'auth_failed');
+    assert.equal(failRes.message, '用户名或密码错误');
+  });
 });
 
 describe('ensureZjuamSession', () => {
@@ -1319,7 +1378,7 @@ function coursesRoutes({bulletinStatus = 404} = {}) {
       }),
     ],
     [
-      '/api/course/11/activities',
+      '/api/courses/11/activities',
       response({
         json: {
           activities: [
@@ -1334,7 +1393,7 @@ function coursesRoutes({bulletinStatus = 404} = {}) {
       }),
     ],
     [
-      '/api/course/11/bulletins',
+      '/api/courses/11/bulletins',
       response({status: bulletinStatus, body: bulletinStatus === 404 ? 'not found' : '<html>x</html>'}),
     ],
   ];
@@ -1737,8 +1796,8 @@ function syncRoutes({delayMs = 0} = {}) {
         },
       }),
     ],
-    ['/api/course/11/activities', response({json: {activities: []}})],
-    ['/api/course/11/bulletins', response({status: 404, body: 'not found'})],
+    ['/api/courses/11/activities', response({json: {activities: []}})],
+    ['/api/courses/11/bulletins', response({status: 404, body: 'not found'})],
     [
       '/index.php',
       response({

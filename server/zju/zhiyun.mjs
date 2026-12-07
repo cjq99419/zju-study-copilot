@@ -300,19 +300,25 @@ export async function fetchZhiyunMonthLessons(
   const courses = new Map();
   const lessons = new Map();
 
-  for (const month of monthList) {
-    const url = `${YJAPI}/courseapi/v2/course-live/get-my-course-month?month=${encodeURIComponent(month)}`;
-    let payload = null;
-    try {
-      const {res} = await fetchWithJar(jar, url, {
-        fetchImpl,
-        headers: bearer ? {Authorization: `Bearer ${bearer}`} : {},
-      });
-      if (!res || !res.ok) continue;
-      payload = await readJson(res);
-    } catch {
-      continue;
-    }
+  const monthPayloads = await Promise.all(
+    monthList.map(async (month) => {
+      const url = `${YJAPI}/courseapi/v2/course-live/get-my-course-month?month=${encodeURIComponent(month)}`;
+      try {
+        const {res} = await fetchWithJar(jar, url, {
+          fetchImpl,
+          timeoutMs: 12000,
+          headers: bearer ? {Authorization: `Bearer ${bearer}`} : {},
+        });
+        if (!res || !res.ok) return null;
+        return await readJson(res);
+      } catch {
+        return null;
+      }
+    }),
+  );
+
+  for (const payload of monthPayloads) {
+    if (!payload) continue;
 
     const days = firstArray(
       payload?.list,
@@ -650,10 +656,12 @@ export async function fetchZhiyunLessonAsr(
     `${ASR_FALLBACK_HOST}/courseapi/v3/web-socket/search-trans-result?sub_id=${encodeURIComponent(sid)}&format=json`,
   ];
 
-  for (const url of urls) {
+  for (let i = 0; i < urls.length; i += 1) {
+    const url = urls[i];
     try {
       const {res} = await fetchWithJar(jar, url, {
         fetchImpl,
+        timeoutMs: i === 0 ? 12000 : 4000,
         headers: bearer ? {Authorization: `Bearer ${bearer}`} : {},
       });
       if (!res || !res.ok) continue;

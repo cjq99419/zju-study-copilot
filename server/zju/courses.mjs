@@ -275,25 +275,29 @@ export async function fetchCoursesData(jar, {fetchImpl = fetch} = {}) {
     courses.push(course);
     const courseId = course.sourceId;
 
-    const homework = await getJson(
-      jar,
-      `${BASE}/api/course/${encodeURIComponent(courseId)}/homework-activities?page=1&page_size=50`,
-      fetchImpl,
-    );
-    const activities = await getJson(
-      jar,
-      `${BASE}/api/course/${encodeURIComponent(courseId)}/activities`,
-      fetchImpl,
-    );
-    const bulletinsResult = await getJson(
-      jar,
-      `${BASE}/api/course/${encodeURIComponent(courseId)}/bulletins`,
-      fetchImpl,
-    );
+    const [homework, activities, bulletinsResult] = await Promise.all([
+      getJson(
+        jar,
+        `${BASE}/api/courses/${encodeURIComponent(courseId)}/homework-activities?page=1&page_size=50`,
+        fetchImpl,
+      ),
+      getJson(
+        jar,
+        `${BASE}/api/courses/${encodeURIComponent(courseId)}/activities`,
+        fetchImpl,
+      ),
+      getJson(
+        jar,
+        `${BASE}/api/courses/${encodeURIComponent(courseId)}/bulletins`,
+        fetchImpl,
+      ),
+    ]);
 
     const homeworkList = firstArray(
+      homework.payload?.homework_activities,
       homework.payload?.activities,
       homework.payload?.list,
+      homework.payload?.data?.homework_activities,
       homework.payload?.data?.activities,
       homework.payload?.data,
     );

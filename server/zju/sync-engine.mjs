@@ -344,27 +344,36 @@ export function createSyncEngine({
     let slides = existingSlides;
     let segments = existingSegments;
 
-    if (!Array.isArray(slides) || !slides.length) {
-      slides = await fetchZhiyunLessonPpt(jar, {
-        bearer,
-        courseId: lesson.zhiyunCourseId || courseId,
-        subId: lesson.zhiyunSubId,
-        fetchImpl,
-      });
+    const needSlides = !Array.isArray(slides) || !slides.length;
+    const needSegments = !Array.isArray(segments) || !segments.length;
+    const [fetchedSlides, fetchedAsr] = await Promise.all([
+      needSlides
+        ? fetchZhiyunLessonPpt(jar, {
+            bearer,
+            courseId: lesson.zhiyunCourseId || courseId,
+            subId: lesson.zhiyunSubId,
+            fetchImpl,
+          })
+        : Promise.resolve(slides),
+      needSegments
+        ? fetchZhiyunLessonAsr(jar, {
+            bearer,
+            subId: lesson.zhiyunSubId,
+            fetchImpl,
+          })
+        : Promise.resolve({status: 'ready', segments}),
+    ]);
+
+    if (needSlides) {
+      slides = fetchedSlides;
       if (slides.length) {
         stats.slides += 1;
         stats.slideFrames += slides.length;
       }
     }
-
-    if (!Array.isArray(segments) || !segments.length) {
-      const asr = await fetchZhiyunLessonAsr(jar, {
-        bearer,
-        subId: lesson.zhiyunSubId,
-        fetchImpl,
-      });
-      segments = asr.segments;
-      if (asr.status === 'ready' && segments.length) stats.asr += 1;
+    if (needSegments) {
+      segments = fetchedAsr.segments;
+      if (fetchedAsr.status === 'ready' && segments.length) stats.asr += 1;
     }
 
     let alignedSlides = slides;
@@ -681,6 +690,14 @@ export function createSyncEngine({
               }
               if (!canonicalId) continue;
 
+              const todayShanghai = new Intl.DateTimeFormat('en-CA', {
+                timeZone: 'Asia/Shanghai',
+                year: 'numeric',
+                month: '2-digit',
+                day: '2-digit',
+              }).format(new Date());
+
+              const mediaQueue = [];
               for (const lesson of detail) {
                 const key = `${canonicalId}|${lesson.zhiyunSubId || `${lesson.date}|${lesson.title}`}`;
                 if (lessonKeys.has(key)) continue;
@@ -689,18 +706,34 @@ export function createSyncEngine({
                 const saved = upsertLesson(canonicalId, lesson);
                 stats.lessons += 1;
 
-                if (lesson.zhiyunSubId) {
-                  await syncLessonMedia({
-                    jar,
-                    bearer: auth.bearer,
-                    lessonId: saved.id,
-                    courseId: canonicalId,
-                    lesson,
-                    autoAlign: autoAlign !== false && settings.autoAlignNotes !== false,
-                    stats,
-                  });
+                const isFuture =
+                  Boolean(lesson.date) && /^\d{4}-\d{2}-\d{2}$/.test(lesson.date) && lesson.date > todayShanghai;
+                if (lesson.zhiyunSubId && !isFuture) {
+                  mediaQueue.push({lessonId: saved.id, lesson});
+                } else {
+                  await afterLessonSynced(saved.id);
                 }
-                await afterLessonSynced(saved.id);
+              }
+
+              // Fetch PPT + ASR with bounded concurrency (4 lessons at a time)
+              // so syncing a whole semester finishes in seconds instead of minutes.
+              const CONCURRENCY = 4;
+              for (let i = 0; i < mediaQueue.length; i += CONCURRENCY) {
+                const batch = mediaQueue.slice(i, i + CONCURRENCY);
+                await Promise.all(
+                  batch.map(async ({lessonId, lesson}) => {
+                    await syncLessonMedia({
+                      jar,
+                      bearer: auth.bearer,
+                      lessonId,
+                      courseId: canonicalId,
+                      lesson,
+                      autoAlign: autoAlign !== false && settings.autoAlignNotes !== false,
+                      stats,
+                    });
+                    await afterLessonSynced(lessonId);
+                  }),
+                );
               }
             }
           }

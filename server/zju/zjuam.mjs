@@ -16,6 +16,7 @@ const PUBKEY_URL = 'https://zjuam.zju.edu.cn/cas/v2/getPubKey';
 const CAS_HOST = 'zjuam.zju.edu.cn';
 const CAPTCHA_ENDPOINTS = [
   'https://zjuam.zju.edu.cn/cas/v2/getKaptcha',
+  'https://zjuam.zju.edu.cn/cas/kaptcha',
   'https://zjuam.zju.edu.cn/cas/v2/getKaptchaPic',
 ];
 
@@ -61,14 +62,64 @@ function extractExecution(html) {
   return '';
 }
 
-function hasVisibleCaptcha(html) {
-  const match = String(html || '').match(/<[^>]*id=["']kaptcha["'][^>]*>/i);
-  if (!match) return false;
-  return !/style=["'][^"']*(display\s*:\s*none|visibility\s*:\s*hidden)/i.test(match[0]);
+function extractCaptchaSrc(html) {
+  const source = String(html || '');
+  const yzmMatch = source.match(
+    /<img[^>]*id=["']yzmPic["'][^>]*\bsrc=["']([^"']+)["'][^>]*>|<img[^>]*\bsrc=["']([^"']+)["'][^>]*id=["']yzmPic["'][^>]*>/i,
+  );
+  const kaptchaImgMatch = !yzmMatch
+    ? source.match(/<img[^>]*\bsrc=["']([^"']*(?:kaptcha|captcha)[^"']*)["'][^>]*>/i)
+    : null;
+  const raw =
+    yzmMatch && (yzmMatch[1] || yzmMatch[2])
+      ? String(yzmMatch[1] || yzmMatch[2]).trim()
+      : kaptchaImgMatch && kaptchaImgMatch[1]
+        ? String(kaptchaImgMatch[1]).trim()
+        : '';
+  if (!raw || raw.startsWith('javascript:')) return '';
+  try {
+    return new URL(raw, LOGIN_URL).toString();
+  } catch {
+    return '';
+  }
 }
 
-function hasSmsChallenge(html) {
-  return /id=["']sendsms["']|id=["']smscode["']|二次验证|短信验证码/i.test(String(html || ''));
+function hasActiveCaptcha(html, errText = '') {
+  const source = String(html || '');
+  if (/验证码|captcha|authcode/i.test(String(errText || ''))) return true;
+  if (extractCaptchaSrc(source)) return true;
+  const kaptchaTag = source.match(/<[^>]*id=["']kaptcha["'][^>]*>/i);
+  if (kaptchaTag) {
+    // On ZJUAM's real login page, <div class="code" id="kaptcha"> is always
+    // present and hidden by CSS `.code { display: none }`. Only treat it as
+    // active when inline styling explicitly displays it.
+    if (/style=["'][^"']*display\s*:\s*(?:block|flex|inline|grid)/i.test(kaptchaTag[0])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasSmsChallenge(html, errText = '') {
+  const source = String(html || '');
+  if (/动态口令|短信验证码|二次验证|短信认证/i.test(String(errText || ''))) {
+    return true;
+  }
+  const sendsmsTag = source.match(/<[^>]*id=["']sendsms["'][^>]*>/i);
+  if (
+    sendsmsTag &&
+    !/style=["'][^"']*(?:display\s*:\s*none|visibility\s*:\s*hidden)/i.test(sendsmsTag[0])
+  ) {
+    return true;
+  }
+  const smscodeTag = source.match(/<[^>]*id=["']smscode["'][^>]*>/i);
+  if (
+    smscodeTag &&
+    !/style=["'][^"']*(?:display\s*:\s*none|visibility\s*:\s*hidden)/i.test(smscodeTag[0])
+  ) {
+    return true;
+  }
+  return /二次验证|短信验证码/i.test(stripTags(source));
 }
 
 function stripTags(value) {
@@ -107,14 +158,21 @@ function stripDataUrl(value) {
  * Best-effort fetch of the CAPTCHA image so the student can read it in the
  * local UI. We only *display* it; solving is always manual.
  */
-async function fetchCaptchaImage(jar, {fetchImpl}) {
+async function fetchCaptchaImage(jar, {fetchImpl, srcUrl = ''}) {
+  const candidates = [];
+  if (srcUrl) candidates.push(srcUrl);
   for (const url of CAPTCHA_ENDPOINTS) {
+    if (!candidates.includes(url)) candidates.push(url);
+  }
+  for (const url of candidates) {
     try {
       const {res} = await fetchWithJar(jar, url, {
         fetchImpl,
         headers: {Accept: 'image/*,*/*;q=0.8'},
       });
       if (!res || !res.ok) continue;
+      const contentType = String(res.headers?.get?.('content-type') || '').toLowerCase();
+      if (contentType.includes('text/html')) continue;
       let buffer;
       if (typeof res.arrayBuffer === 'function') {
         buffer = Buffer.from(await res.arrayBuffer());
@@ -126,6 +184,7 @@ async function fetchCaptchaImage(jar, {fetchImpl}) {
       if (!buffer.length) continue;
 
       const asText = buffer.toString('utf8').trim();
+      if (/^<!doctype\s+html|^<html[\s>]/i.test(asText)) continue;
       if (asText.startsWith('{')) {
         try {
           const payload = JSON.parse(asText);
@@ -134,6 +193,7 @@ async function fetchCaptchaImage(jar, {fetchImpl}) {
           if (typeof inner === 'string' && inner.length > 32) {
             return stripDataUrl(inner).replace(/\s+/g, '');
           }
+          continue;
         } catch {
           /* not JSON: treat as an image payload */
         }
@@ -192,8 +252,12 @@ export async function loginZjuam(
     }
     // A captcha rendered on the very first page means the account/IP is already
     // rate-limited: surface it immediately instead of posting credentials.
-    if (hasVisibleCaptcha(loginHtml)) {
-      const captchaImageBase64 = await fetchCaptchaImage(jar, {fetchImpl});
+    const initialErrText = extractErrorText(loginHtml);
+    if (hasActiveCaptcha(loginHtml, initialErrText)) {
+      const captchaImageBase64 = await fetchCaptchaImage(jar, {
+        fetchImpl,
+        srcUrl: extractCaptchaSrc(loginHtml),
+      });
       return challengePayload({
         type: 'captcha',
         execution: executionToken,
@@ -250,8 +314,11 @@ export async function loginZjuam(
   const errText = extractErrorText(html);
   const newExecution = extractExecution(html) || executionToken;
 
-  if (hasVisibleCaptcha(html) || /id=["']yzmPic["']/i.test(html)) {
-    const captchaImageBase64 = await fetchCaptchaImage(jar, {fetchImpl});
+  if (hasActiveCaptcha(html, errText)) {
+    const captchaImageBase64 = await fetchCaptchaImage(jar, {
+      fetchImpl,
+      srcUrl: extractCaptchaSrc(html),
+    });
     return challengePayload({
       type: 'captcha',
       execution: newExecution,
@@ -260,7 +327,7 @@ export async function loginZjuam(
     });
   }
 
-  if (hasSmsChallenge(html)) {
+  if (hasSmsChallenge(html, errText)) {
     return challengePayload({
       type: 'mfa',
       execution: newExecution,

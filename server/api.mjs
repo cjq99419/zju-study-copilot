@@ -455,54 +455,11 @@ export function createAppApi({ dataDir, fetchImpl = fetch, streamFn = null } = {
     return { saved, analysis };
   }
 
-  async function afterLessonSynced(lessonId) {
-    try {
-      const lesson = db.prepare('SELECT * FROM lessons WHERE id = ?').get(String(lessonId || ''));
-      if (!lesson) return;
-      const settings = settingsStore.getAll();
-      const slides = parseJson(lesson.slides_json, []);
-      const segments = parseJson(lesson.asr_json, []);
-      const hasSpeech =
-        (Array.isArray(slides) && slides.length) || (Array.isArray(segments) && segments.length);
-
-      if (settings.autoAlignNotes && lesson.note_status !== 'ready' && hasSpeech) {
-        try {
-          const model = llmStore.resolveForRole('align');
-          if (model) {
-            const course = db.prepare('SELECT * FROM courses WHERE id = ?').get(lesson.course_id);
-            const materials = lessonMaterials(lesson.id);
-            const analysis = await generateAlignedLessonNotes({
-              course,
-              lesson,
-              slides: Array.isArray(slides) ? slides : [],
-              asrSegments: Array.isArray(segments) ? segments : [],
-              materials,
-              style: settings.defaultNoteStyle || 'detailed',
-              llmModel: model,
-              fetchImpl
-            });
-            persistAlignedLessonResult(db, lesson.id, lesson.course_id, analysis, {
-              modelUsed: model.model || model.name || ''
-            });
-          }
-        } catch {
-          /* 自动对齐失败不能影响同步本身 */
-        }
-      }
-
-      knowledgeIndex.rebuild();
-      maybeAutoExport();
-    } catch {
-      /* 索引 / 导出的失败同样不能中断同步 */
-    }
-  }
-
   const syncEngine = createSyncEngine({
     db,
     vault,
     dataDir: resolvedDataDir,
-    fetchImpl,
-    onAfterLessonSynced: afterLessonSynced
+    fetchImpl
   });
 
   /* ------------------------------ 路由 ------------------------------ */
