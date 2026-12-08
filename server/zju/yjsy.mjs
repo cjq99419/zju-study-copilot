@@ -7,6 +7,11 @@
  */
 
 import {fetchWithJar} from './http-client.mjs';
+import {
+  cleanLocation,
+  cleanTeacherNames,
+  normalizeSemesterLabel,
+} from './matcher.mjs';
 
 const CAS_SERVICE = 'https://yjsy.zju.edu.cn/dashboard/analysis';
 const YJSY_BASE = 'https://yjsy.zju.edu.cn';
@@ -223,6 +228,7 @@ export async function fetchYjsyTimetable(
             pkxq,
             dayKey,
             defaultPeriod: periodKey,
+            academicYear,
           });
         }
       }
@@ -232,7 +238,12 @@ export async function fetchYjsyTimetable(
   return [...courses.values()];
 }
 
-function addYjsyItem(courses, seenSlots, item, {pkxq, dayKey, defaultPeriod}) {
+function addYjsyItem(
+  courses,
+  seenSlots,
+  item,
+  {pkxq, dayKey, defaultPeriod, academicYear},
+) {
   if (!item || typeof item !== 'object') return;
 
   const name = String(item.kcmc ?? item.kcmcVo ?? '').trim();
@@ -252,14 +263,15 @@ function addYjsyItem(courses, seenSlots, item, {pkxq, dayKey, defaultPeriod}) {
   if (seenSlots.has(slotKey)) return;
   seenSlots.add(slotKey);
 
-  const teacher = String(pickFirst(item.xm, item.jsxm, item.teacher)).trim();
+  const teacher = cleanTeacherNames(pickFirst(item.xm, item.jsxm, item.teacher));
   const campus = String(item.xqmc ?? '').trim();
   const building = String(pickFirst(item.jxl, item.jxlmc)).trim();
   const room = String(pickFirst(item.cdmc, item.room)).trim();
-  const location = formatLocation(campus, building, room);
+  const location = cleanLocation(campus, building, room);
   const startTime = periodTime(startPeriod).start;
   const endTime = periodTime(endPeriod).end;
   const weeks = parseWeeks(pickFirst(item.zc, item.zcd), item.zcList);
+  const semester = normalizeSemesterLabel(termLabel, academicYear) || String(academicYear);
 
   let course = courses.get(courseId);
   if (!course) {
@@ -269,7 +281,7 @@ function addYjsyItem(courses, seenSlots, item, {pkxq, dayKey, defaultPeriod}) {
       code: String(pickFirst(item.kckId, item.kcbjId, item.bjbh)).trim(),
       name: name || courseId,
       teacher,
-      semester: termLabel || String(academicYear),
+      semester,
       campus,
       location,
       schedule: [],
@@ -289,7 +301,7 @@ function addYjsyItem(courses, seenSlots, item, {pkxq, dayKey, defaultPeriod}) {
     endTime,
     weeks,
     oddEven: oddEvenLabel(item.dsz, item.dszMc),
-    room: formatLocation(building, room),
+    room: cleanLocation('', building, room),
     termLabel,
     rawText: String(item.sjdd ?? ''),
   });

@@ -39,8 +39,11 @@ import {
 } from '../server/zju/zhiyun.mjs';
 import {fetchCoursesData, stripHtml} from '../server/zju/courses.mjs';
 import {
+  cleanLocation,
+  cleanTeacherNames,
   matchAndMergeCourses,
   normalizeCourseName,
+  normalizeSemesterLabel,
 } from '../server/zju/matcher.mjs';
 import {createSyncEngine} from '../server/zju/sync-engine.mjs';
 import {createSettingsStore, openDatabase} from '../server/db.mjs';
@@ -2194,6 +2197,198 @@ describe('sync engine', () => {
       assert.equal(bad.ok, false);
       assert.equal(bad.status, 'auth_failed');
       assert.equal(bad.message, '学号或密码不正确');
+    } finally {
+      ctx.dispose();
+    }
+  });
+});
+
+describe('data normalization, PPT cross-page dedupe & parallel section disambiguation', () => {
+  it('normalizes semesters, teacher staff IDs and overlapping room labels', () => {
+    assert.equal(normalizeSemesterLabel({id: 1, name: '2026-2027秋冬', real_name: '2026-2027 秋冬'}), '2026-2027 秋冬');
+    assert.equal(normalizeSemesterLabel({name: '2026-20271'}), '2026-2027 秋冬');
+    assert.equal(normalizeSemesterLabel('2026-20271'), '2026-2027 秋冬');
+    assert.equal(normalizeSemesterLabel('2026-20272'), '2026-2027 春夏');
+    assert.equal(normalizeSemesterLabel('秋冬', 2026), '2026-2027 秋冬');
+    assert.equal(normalizeSemesterLabel('秋季学期'), '秋季学期');
+
+    assert.equal(cleanTeacherNames('林教授（2001234）, 周教授/980045'), '林教授、周教授');
+    assert.equal(cleanTeacherNames('王老师(10293)'), '王老师');
+
+    assert.equal(cleanLocation('玉泉', '教7', '教7-201'), '玉泉 教7-201');
+    assert.equal(cleanLocation('玉泉', '玉泉教7-201', '教7-201'), '玉泉教7-201');
+  });
+
+  it('deduplicates repeated Zhiyun search-ppt pages when upstream ignores page/per_page', async () => {
+    const pageData = Array.from({length: 100}, (_, idx) => ({
+      created_sec: (idx + 1) * 10,
+      content: JSON.stringify({pptimgurl: `https://img.example/${idx + 1}.jpg`}),
+    }));
+    let pptRequests = 0;
+    const fetchImpl = routedFetch([
+      [
+        (url) => url.includes('/search-ppt'),
+        () => {
+          pptRequests += 1;
+          return response({
+            json: {
+              list: pageData,
+            },
+          });
+        },
+      ],
+    ]);
+
+    const slides = await fetchZhiyunLessonPpt(new CookieJar(), {
+      bearer: 'a.b.c',
+      courseId: 'zc-dup',
+      subId: 'zs-dup',
+      fetchImpl,
+    });
+    assert.equal(slides.length, 100);
+    assert.equal(pptRequests, 2, 'stops early once page 2 yields zero new slides');
+  });
+
+  it('disambiguates parallel Zhiyun course sections against schedule and room instead of duplicating lessons', async () => {
+    const ctx = tempContext();
+    try {
+      ctx.vault.setCredentials({username: '22500001', password: 'secret'});
+      const fetchImpl = routedFetch([
+        [
+          '/dataapi/py/pyKcbj/queryXskbByLoginUser',
+          response({
+            json: {
+              result: {
+                kcbMap: {
+                  '3': {
+                    '6': [
+                      {
+                        kcmc: '软件架构设计',
+                        kcbjId: 'SE201',
+                        kckId: 'SE201',
+                        xm: '陈教授/100234',
+                        xqmc: '玉泉',
+                        jxl: '教7',
+                        cdmc: '教7-201',
+                        xqj: '3',
+                        ksjc: '6',
+                        jsjc: '7',
+                        pkxq: '11',
+                        pkxqMc: '秋冬',
+                        zc: '1-12周',
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+          }),
+        ],
+        [
+          '/get-my-course-month',
+          response({
+            json: {
+              list: [
+                {
+                  course: [
+                    {
+                      course_id: 'zc-wrong',
+                      title: '软件架构设计',
+                      teachers: [{realname: '另一位老师'}],
+                      term_name: '2026-20271',
+                      room_name: '紫金港-西1-101',
+                      sub_id: 'zs-wrong-1',
+                      sub_title: '2026-10-14 第1-2节',
+                      course_begin: '2026-10-14 08:00:00',
+                      course_over: '2026-10-14 09:35:00',
+                    },
+                    {
+                      course_id: 'zc-right',
+                      title: '软件架构设计',
+                      teachers: [{realname: '陈教授'}],
+                      term_name: '2026-20271',
+                      room_name: '教7-201',
+                      sub_id: 'zs-right-1',
+                      sub_title: '2026-10-14 第6-7节',
+                      course_begin: '2026-10-14 14:00:00',
+                      course_over: '2026-10-14 15:35:00',
+                    },
+                  ],
+                },
+              ],
+            },
+          }),
+        ],
+        [
+          (url) => url.includes('/get-course-detail') && url.includes('course_id=zc-right'),
+          response({
+            json: {
+              data: {
+                sub_list: {
+                  '2026': {
+                    '10': {
+                      '14': [
+                        {
+                          sub_id: 'zs-right-1',
+                          sub_title: '2026-10-14 第6-7节',
+                          course_begin: '2026-10-14 14:00:00',
+                          course_over: '2026-10-14 15:35:00',
+                          room_name: '教7-201',
+                          lecturer_name: '陈教授',
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            },
+          }),
+        ],
+        [
+          (url) => url.includes('/get-course-detail') && url.includes('course_id=zc-wrong'),
+          response({
+            json: {
+              data: {
+                sub_list: {
+                  '2026': {
+                    '10': {
+                      '14': [
+                        {
+                          sub_id: 'zs-wrong-1',
+                          sub_title: '2026-10-14 第1-2节',
+                          course_begin: '2026-10-14 08:00:00',
+                          course_over: '2026-10-14 09:35:00',
+                          room_name: '西1-101',
+                          lecturer_name: '另一位老师',
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            },
+          }),
+        ],
+        ['/search-ppt', response({json: {list: []}})],
+        ['/search-trans-result', response({json: {list: []}})],
+        ...syncRoutes(),
+      ]);
+
+      const engine = createSyncEngine({db: ctx.db, vault: ctx.vault, fetchImpl});
+      const res = await engine.runSync({sources: {jw: true, courses: false, zhiyun: true}});
+      assert.equal(res.ok, true, JSON.stringify(res));
+
+      const course = ctx.db.prepare('SELECT * FROM courses').get();
+      assert.equal(course.teacher, '陈教授');
+      assert.equal(course.campus, '玉泉');
+      assert.equal(course.location, '教7-201');
+      assert.equal(course.semester, '2026-2027 秋冬');
+      assert.equal(JSON.parse(course.source_ids).zhiyun, 'zc-right');
+
+      const lessons = ctx.db.prepare('SELECT * FROM lessons').all();
+      assert.equal(lessons.length, 1);
+      assert.equal(lessons[0].zhiyun_sub_id, 'zs-right-1');
+      assert.equal(lessons[0].title, '第6-7节');
     } finally {
       ctx.dispose();
     }

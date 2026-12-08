@@ -15,6 +15,123 @@ import {randomUUID} from 'node:crypto';
 
 const LABEL_LIKE = /^[A-Za-z0-9\u4e00-\u9fa5\s./-]{0,18}$/;
 
+function pickSemesterText(raw) {
+  if (raw === undefined || raw === null) return '';
+  if (typeof raw === 'object') {
+    if (Array.isArray(raw)) {
+      for (const item of raw) {
+        const picked = pickSemesterText(item);
+        if (picked) return picked;
+      }
+      return '';
+    }
+    return String(
+      raw.name ?? raw.real_name ?? raw.title ?? raw.label ?? raw.code ?? '',
+    ).trim();
+  }
+  return String(raw).trim();
+}
+
+/**
+ * Normalize semester values across ZJU sources:
+ * - unwraps objects so `[object Object]` never reaches the UI;
+ * - converts `2026-20271` / `2026-2027-1` -> `2026-2027 秋冬` (`2` -> `春夏`, `3` -> `短学期`);
+ * - inserts a space between `YYYY-YYYY` and term suffix;
+ * - prefixes bare short terms (`秋`/`冬`/`秋冬`/`春`/`夏`/`春夏`) with `${y}-${y+1} `.
+ */
+export function normalizeSemesterLabel(raw, fallbackYear = '') {
+  let text = pickSemesterText(raw);
+  if (!text || /^\[object\s+[^\]]+\]$/i.test(text)) return '';
+
+  const compact = text.match(/^(\d{4})-(\d{4})-?([123])$/);
+  if (compact) {
+    const suffix =
+      compact[3] === '1' ? '秋冬' : compact[3] === '2' ? '春夏' : '短学期';
+    return `${compact[1]}-${compact[2]} ${suffix}`;
+  }
+
+  const attached = text.match(/^(\d{4}-\d{4})(春夏|秋冬|短学期|春|夏|秋|冬)$/);
+  if (attached) {
+    return `${attached[1]} ${attached[2]}`;
+  }
+
+  const bareShort = text.match(/^(春夏|秋冬|短学期|春|夏|秋|冬)$/);
+  const yearNum = Number(fallbackYear);
+  if (bareShort && Number.isInteger(yearNum) && yearNum >= 2000 && yearNum <= 2100) {
+    return `${yearNum}-${yearNum + 1} ${bareShort[1]}`;
+  }
+
+  return text;
+}
+
+/**
+ * Clean teacher names across ZJU sources: strips raw staff numbers such as
+ * `张三(0099123)`, `张三、0099123`, `0099123`, and deduplicates cleanly.
+ */
+export function cleanTeacherNames(raw) {
+  const names = [];
+  const pushText = (input) => {
+    const str = String(input ?? '').trim();
+    if (!str || /^\[object\s+[^\]]+\]$/i.test(str)) return;
+    for (const part of str.split(/[,，、/;；|\t]+/)) {
+      let clean = part
+        .replace(/[（(]\s*\d{4,}\s*[）)]/g, '')
+        .replace(/\s+\d{4,}$/g, '')
+        .replace(/([\u4e00-\u9fa5A-Za-z])\d{4,}$/g, '$1')
+        .trim();
+      if (!clean || /^\d{4,}$/.test(clean) || /^\[object\s+[^\]]+\]$/i.test(clean)) {
+        continue;
+      }
+      if (!names.includes(clean)) names.push(clean);
+    }
+  };
+  const visit = (value) => {
+    if (!value) return;
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item);
+      return;
+    }
+    if (typeof value === 'object') {
+      visit(
+        value.name ??
+          value.realname ??
+          value.real_name ??
+          value.teacher_name ??
+          value.display_name,
+      );
+      return;
+    }
+    pushText(value);
+  };
+  visit(raw);
+  return names.join('、');
+}
+
+/**
+ * Join campus, building, and room cleanly without repeating overlapping prefixes.
+ */
+export function cleanLocation(...parts) {
+  const tokens = parts.map((p) => String(p ?? '').trim()).filter(Boolean);
+  const compact = (s) => s.replace(/[\s\-_]+/g, '').toLowerCase();
+  const kept = [];
+  for (const part of tokens) {
+    const c = compact(part);
+    if (!c) continue;
+    const prevIdx = kept.length - 1;
+    if (prevIdx >= 0) {
+      const prevC = compact(kept[prevIdx]);
+      if (prevC === c || prevC.endsWith(c)) continue;
+      if (c.startsWith(prevC)) {
+        kept[prevIdx] = part;
+        continue;
+      }
+    }
+    if (kept.some((k) => compact(k) === c)) continue;
+    kept.push(part);
+  }
+  return kept.join(' ');
+}
+
 /** Strip spacing/parenthetical suffixes and normalize Roman numerals. */
 export function normalizeCourseName(name) {
   if (name === undefined || name === null) return '';
@@ -144,10 +261,12 @@ function findByNameAndTeacher(rows, incoming) {
 
 function createCourse(db, incoming, {now, source, sourceId}) {
   const id = randomUUID();
-  const name =
+  const normalizedName =
     String(incoming.name ?? '').trim() ||
     String(incoming.code ?? '').trim() ||
     '未知课程';
+  const normalizedTeacher = cleanTeacherNames(incoming.teacher);
+  const normalizedSemester = normalizeSemesterLabel(incoming.semester);
   db.prepare(
     `INSERT INTO courses(
        id, name, code, teacher, semester, campus, location, credits, color,
@@ -156,10 +275,10 @@ function createCourse(db, incoming, {now, source, sourceId}) {
      ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,0,0,?,?)`,
   ).run(
     id,
-    name,
+    normalizedName,
     String(incoming.code ?? '').trim(),
-    String(incoming.teacher ?? '').trim(),
-    String(incoming.semester ?? '').trim(),
+    normalizedTeacher,
+    normalizedSemester,
     String(incoming.campus ?? '').trim(),
     String(incoming.location ?? '').trim(),
     incoming.credits === undefined || incoming.credits === null || incoming.credits === ''
@@ -205,8 +324,12 @@ function mergeCourse(db, row, incoming, {now, source, sourceId}) {
 
   const nextName = textOr(row.name, incoming.name);
   const nextCode = textOr(row.code, incoming.code);
-  const nextTeacher = textOr(row.teacher, incoming.teacher);
-  const nextSemester = textOr(row.semester, incoming.semester);
+  const nextTeacher = cleanTeacherNames(
+    cleanTeacherNames(incoming.teacher) || row.teacher,
+  );
+  const incomingSemester = normalizeSemesterLabel(incoming.semester);
+  const existingSemester = normalizeSemesterLabel(row.semester);
+  const nextSemester = incomingSemester || existingSemester;
   const nextCampus = textOr(row.campus, incoming.campus);
   const nextLocation = textOr(row.location, incoming.location);
 

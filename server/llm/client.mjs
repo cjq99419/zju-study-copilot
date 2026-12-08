@@ -163,12 +163,14 @@ function buildAnthropicMessages(messages,system){
    const calls=Array.isArray(message.toolCalls)?message.toolCalls:(Array.isArray(message.tool_calls)?message.tool_calls:[]);
    for(const call of calls){
     if(!call||typeof call!=='object')continue;
+    const name=String(call?.function?.name??call?.name??'').trim();
+    const rawArgs=call?.function?.arguments??call?.arguments;
     let input={};
-    if(call.arguments&&typeof call.arguments==='object')input=call.arguments;
-    else if(typeof call.arguments==='string'&&call.arguments.trim()){
-     try{input=JSON.parse(call.arguments)}catch{input={raw:call.arguments}}
+    if(rawArgs&&typeof rawArgs==='object')input=rawArgs;
+    else if(typeof rawArgs==='string'&&rawArgs.trim()){
+     try{input=JSON.parse(rawArgs)}catch{input={raw:rawArgs}}
     }
-    blocks.push({type:'tool_use',id:String(call.id||`toolu_${randomUUID().slice(0,12)}`),name:String(call.name||''),input});
+    blocks.push({type:'tool_use',id:String(call.id||`toolu_${randomUUID().slice(0,12)}`),name,input});
    }
    pushAnthropicTurn(turns,'assistant',blocks);
    continue;
@@ -197,14 +199,18 @@ function buildOpenAiMessages(messages,system){
    output.push({
     role:'assistant',
     content:typeof message.content==='string'?message.content:(message.content??''),
-    tool_calls:calls.map(call=>({
-     id:String(call?.id||''),
-     type:'function',
-     function:{
-      name:String(call?.name||''),
-      arguments:typeof call?.arguments==='string'?call.arguments:JSON.stringify(call?.arguments??{})
-     }
-    }))
+    tool_calls:calls.map(call=>{
+     const name=String(call?.function?.name??call?.name??'');
+     const rawArgs=call?.function?.arguments??call?.arguments??{};
+     return {
+      id:String(call?.id||''),
+      type:'function',
+      function:{
+       name,
+       arguments:typeof rawArgs==='string'?rawArgs:JSON.stringify(rawArgs)
+      }
+     };
+    })
    });
    continue;
   }
@@ -370,11 +376,11 @@ function parseSseLineChunk(buffer,onLine){
  return buffer;
 }
 
-export async function streamChatCompletion(provider,{messages,system,tools,maxTokens,temperature,signal,onTextDelta,onToolCallDelta,fetchImpl=fetch}={}){
+export async function streamChatCompletion(provider,{messages,system,tools,maxTokens,temperature,disableThinking=false,signal,onTextDelta,onToolCallDelta,fetchImpl=fetch}={}){
  if(!provider||typeof provider!=='object')throw httpError('缺少模型配置',400);
  if(typeof fetchImpl!=='function')throw httpError('缺少 fetch 实现',500);
 
- const request=buildRequest(provider,{messages,system,tools,maxTokens,temperature,stream:true});
+ const request=buildRequest(provider,{messages,system,tools,maxTokens,temperature,disableThinking,stream:true});
  const budget=Number(provider?.timeoutMs)||90000;
  const timer=withTimeout(signal,budget);
  let response;

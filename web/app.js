@@ -52,8 +52,10 @@
     bootError: "",
     aligning: false,
     accountDraft: { studentId: "", password: "" },
+    zjuTestResult: null,
     markdownPreview: null,
     lastRenderedView: "",
+    applyingHash: false,
 
     settings: {},
     vault: {},
@@ -79,6 +81,9 @@
     noteStyle: "detailed",
     activeSlidePage: null,
     expandedAsr: new Set(),
+    slideSearch: "",
+    slideOnlyKey: false,
+    slideVisibleLimit: 40,
 
     courseTab: "lessons",
     courseSearch: "",
@@ -102,6 +107,7 @@
       docTypes: new Set(["course", "lesson", "slide", "asr", "assignment", "material"]),
       abort: null
     },
+    lastCopilotPrompt: "",
     citationIndex: new Map(),
 
     evidence: null,
@@ -110,6 +116,7 @@
     settingsTab: "account",
     editingModelId: "",
     modelDraft: null,
+    modelDraftTest: null,
     upload: { courseId: "", lessonId: "", autoAlign: true, files: [], busy: false },
 
     onboarding: {
@@ -246,8 +253,41 @@
     for (const period of PERIODS) {
       if (minutes >= parseTimeToMinutes(period.start) - 5 && minutes < parseTimeToMinutes(period.end) + 5) return period.n;
     }
-    return null;
+    for (const period of PERIODS) {
+      if (minutes < parseTimeToMinutes(period.end)) return period.n;
+    }
+    return PERIODS[PERIODS.length - 1].n;
   };
+
+  const parseLessonPeriodRange = (lesson) => {
+    const title = String((lesson && lesson.title) || "");
+    const match = title.match(/第\s*(\d{1,2})\s*(?:[-~至]\s*(\d{1,2}))?\s*节/);
+    if (!match) return null;
+    const start = Number(match[1]);
+    const end = match[2] ? Number(match[2]) : start;
+    if (!Number.isFinite(start) || start < 1 || start > 15) return null;
+    return { start, end: Number.isFinite(end) && end >= start ? end : start };
+  };
+
+  const formatLessonTitle = (lesson) => {
+    if (!lesson) return "";
+    let title = String(lesson.title || "").trim();
+    const date = String(lesson.date || "").slice(0, 10);
+    if (date && title.startsWith(date)) {
+      const rest = title.slice(date.length).trim();
+      if (rest) title = rest;
+    } else {
+      const m = title.match(/^(\d{4}-\d{2}-\d{2})(第.+)$/);
+      if (m) title = m[2].trim();
+    }
+    return title;
+  };
+
+  const joinNotes = (items) =>
+    asArray(items)
+      .map((item) => String(item || "").trim().replace(/[。；;]+$/g, ""))
+      .filter(Boolean)
+      .join("；");
 
   const weekdayIndex = (date) => (date.getDay() + 6) % 7; // Monday = 0
 
@@ -433,9 +473,46 @@
     return text;
   };
 
+  const parseFrontmatter = (raw) => {
+    const normalized = String(raw || "").replace(/\r\n/g, "\n");
+    const match = normalized.match(/^---\n([\s\S]*?)\n---(?:\n|$)/);
+    if (!match) return { meta: [], body: normalized };
+    const meta = [];
+    for (const row of match[1].split("\n")) {
+      const kv = row.match(/^([A-Za-z0-9_-]+)\s*:\s*(.*)$/);
+      if (!kv) continue;
+      let val = kv[2].trim();
+      if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+        val = val.slice(1, -1);
+      }
+      meta.push({ key: kv[1], value: val });
+    }
+    return { meta, body: normalized.slice(match[0].length) };
+  };
+
   const renderMarkdown = (markdown) => {
-    const lines = String(markdown || "").replace(/\r\n/g, "\n").split("\n");
+    const { meta, body } = parseFrontmatter(markdown);
+    const lines = body.split("\n");
     const html = [];
+    if (meta.length) {
+      const labels = {
+        course: "课程",
+        code: "课程代码",
+        teacher: "教师",
+        semester: "学期",
+        lesson: "课次",
+        date: "日期",
+        time: "时间",
+        location: "地点",
+        replay: "回放链接",
+        tags: "标签"
+      };
+      html.push(
+        `<dl class="md-frontmatter">${meta
+          .map((item) => `<dt>${esc(labels[item.key] || item.key)}</dt><dd>${esc(item.value || "—")}</dd>`)
+          .join("")}</dl>`
+      );
+    }
     let mode = "paragraph";
     let buffer = [];
     let listTag = "ul";
@@ -524,7 +601,8 @@
       if (/^>\s?/.test(trimmed)) {
         flushParagraph();
         closeList();
-        html.push(`<blockquote>${inlineMarkdown(trimmed.replace(/^>\s?/, ""))}</blockquote>`);
+        const quoteText = trimmed.replace(/^>\s?/, "").trim();
+        if (quoteText) html.push(`<blockquote>${inlineMarkdown(quoteText)}</blockquote>`);
         continue;
       }
       const bullet = trimmed.match(/^[-*+]\s+(.*)$/);
@@ -638,12 +716,16 @@
                 <span class="shortcut-dot" style="background:${esc((course && course.color) || "#1D5BBF")}"></span>
                 <span class="shortcut-meta">
                   <span class="shortcut-title">${esc((course && course.name) || "")} · 第 ${esc(pick(lesson, "indexNum", "index_num") || "")} 讲</span>
-                  <span class="shortcut-sub">${esc(lesson.title || "")}</span>
+                  <span class="shortcut-sub">${esc(formatLessonTitle(lesson))}</span>
                 </span>
               </button>`;
             })
             .join("")
-        : `<div class="timetable-empty-note">完成首次同步后，这里会出现已生成对齐笔记的课次。</div>`;
+        : `<div class="timetable-empty-note">${
+            allLessons().length > 0
+              ? "进入任意课次生成对齐笔记后，会固定显示在这里。"
+              : "完成首次同步后，这里会出现已生成对齐笔记的课次。"
+          }</div>`;
     }
 
     const identity = document.getElementById("sidebar-identity");
@@ -680,13 +762,17 @@
           <span class="crumb-sep">/</span>
           <span class="crumb-current">${esc((course && course.name) || "课程")}</span>`;
       } else if (state.view === "lesson-studio") {
-        const lesson = (lessonInfo && lessonInfo.lesson) || state.lessonData || {};
-        breadcrumb.innerHTML = `
+        const lesson = (lessonInfo && lessonInfo.lesson) || (state.lessonData && state.lessonData.lesson) || {};
+        if (!course) {
+          breadcrumb.innerHTML = `<button type="button" class="crumb-btn" data-nav="courses">我的课程</button><span class="crumb-sep">/</span><span class="crumb-current">课次工作台</span>`;
+        } else {
+          breadcrumb.innerHTML = `
           <button type="button" class="crumb-btn" data-nav="courses">我的课程</button>
           <span class="crumb-sep">/</span>
-          <button type="button" class="crumb-btn" data-open-course="${esc(state.activeCourseId)}">${esc((course && course.name) || "课程")}</button>
+          <button type="button" class="crumb-btn" data-open-course="${esc(state.activeCourseId)}">${esc(course.name || "课程")}</button>
           <span class="crumb-sep">/</span>
-          <span class="crumb-current">第 ${esc(pick(lesson, "indexNum", "index_num") || "")} 讲 · PPT×ASR 对齐笔记</span>`;
+          <span class="crumb-current">第 ${esc(pick(lesson, "indexNum", "index_num") || "—")} 讲 · PPT×ASR 对齐笔记</span>`;
+        }
       } else if (state.view === "copilot") {
         breadcrumb.innerHTML = `<span class="crumb-current">AI 复习私教</span><span class="badge badge-violet" style="margin-left:6px">可溯源问答</span>`;
       } else if (state.view === "settings") {
@@ -1030,8 +1116,9 @@
     const description = String(pick(assignment, "description") || "");
     const evidence = String(pick(assignment, "evidence") || "");
     const submitMethod = String(pick(assignment, "submitMethod", "submit_method") || "");
-    const sourceRef = String(pick(assignment, "sourceRef", "source_ref") || "");
-    const confidence = String(pick(assignment, "confidence") || "");
+    const sourceRefRaw = String(pick(assignment, "sourceRef", "source_ref") || "");
+    const sourceRef = /^demo-/i.test(sourceRefRaw) ? "" : sourceRefRaw;
+    const confidence = source === "manual" ? "" : String(pick(assignment, "confidence") || "");
     const attachments = asArray(pick(assignment, "attachments"));
 
     return `
@@ -1114,9 +1201,14 @@
 
   const renderDashboard = () => {
     const pending = pendingAssignments();
-    const lessonsTotal = allLessons().length;
-    const alignedTotal = allLessons().filter(({ lesson }) => pick(lesson, "noteStatus", "note_status") === "ready").length;
+    const lessonsAll = allLessons();
+    const lessonsTotal = lessonsAll.length;
+    const alignedTotal = lessonsAll.filter(({ lesson }) => pick(lesson, "noteStatus", "note_status") === "ready").length;
+    const syncedDecksTotal = lessonsAll.filter(
+      ({ lesson }) => asArray(pick(lesson, "slides")).length > 0 || pick(lesson, "pptStatus", "ppt_status") === "ready"
+    ).length;
     const materialsTotal = [...state.details.values()].reduce((sum, detail) => sum + asArray(detail.materials).length, 0);
+    const totalResourceCount = materialsTotal + syncedDecksTotal;
     const next = nextLesson();
 
     const filters = [
@@ -1165,8 +1257,8 @@
         <div>
           <h1 class="page-title">今日与本周学习总览</h1>
           <p class="page-subtitle">${esc(todayLabel)} · 本机知识库已同步 ${state.courses.length} 门课程 / ${lessonsTotal} 个课次${
-            state.indexStats && (state.indexStats.documents || state.indexStats.chunks)
-              ? ` · 索引 ${esc(String(state.indexStats.documents || state.indexStats.chunks))} 条文档`
+            state.indexStats && (state.indexStats.totalDocs || state.indexStats.documents || state.indexStats.chunks)
+              ? ` · 索引 ${esc(String(state.indexStats.totalDocs || state.indexStats.documents || state.indexStats.chunks))} 条文档`
               : ""
           }</p>
         </div>
@@ -1185,7 +1277,7 @@
           <div class="focus-kicker"><span class="sync-dot"></span> ${next && next.upcoming ? "下一节课" : next ? "最近一次课" : "尚未同步课表"}</div>
           ${
             next
-              ? `<h2 class="focus-title">${esc((next.course && next.course.name) || "")} · 第 ${esc(pick(next.lesson, "indexNum", "index_num") || "")} 讲 ${esc(next.lesson.title || "")}</h2>
+              ? `<h2 class="focus-title">${esc((next.course && next.course.name) || "")} · 第 ${esc(pick(next.lesson, "indexNum", "index_num") || "")} 讲${formatLessonTitle(next.lesson) ? ` ${esc(formatLessonTitle(next.lesson))}` : ""}</h2>
                  <div class="focus-meta-row">
                    <span class="focus-meta-item">${ICONS.clock} ${esc(fmtDate(next.lesson.date))} ${
                      pick(next.lesson, "startTime", "start_time") ? `${esc(pick(next.lesson, "startTime", "start_time"))}–${esc(pick(next.lesson, "endTime", "end_time") || "")}` : ""
@@ -1230,8 +1322,12 @@
           </div>
           <div class="card stat-card">
             <div class="stat-label">课程资料 / 课件</div>
-            <div class="stat-value">${materialsTotal}</div>
-            <div class="stat-foot">本地 SQLite 原文可检索</div>
+            <div class="stat-value">${totalResourceCount}</div>
+            <div class="stat-foot">${
+              syncedDecksTotal || materialsTotal
+                ? `含 ${syncedDecksTotal} 节智云课件 · ${materialsTotal} 份附件`
+                : "本地 SQLite 原文可检索"
+            }</div>
           </div>
         </div>
       </section>
@@ -1315,7 +1411,7 @@
                             <span style="font-size:11.5px;color:var(--ink-muted)">${esc(fmtDate(lesson.date))}</span>
                           </div>
                         </div>
-                        <h4 class="feed-title">第 ${esc(pick(lesson, "indexNum", "index_num") || "")} 讲 · ${esc(lesson.title || "未命名课次")}</h4>
+                        <h4 class="feed-title">第 ${esc(pick(lesson, "indexNum", "index_num") || "")} 讲 · ${esc(formatLessonTitle(lesson) || "未命名课次")}</h4>
                         <p class="feed-summary">${esc(summary.length > 96 ? `${summary.slice(0, 96)}…` : summary)}</p>
                         <div class="feed-pipeline">
                           <span class="badge badge-neutral">${asArray(pick(lesson, "slides")).length} 页对齐片段</span>
@@ -1381,16 +1477,18 @@
         if (!date) continue;
         const dayIdx = weekdayIndex(date);
         const time = pick(lesson, "startTime", "start_time");
-        const period = periodAt(time) || 1;
+        const range = parseLessonPeriodRange(lesson);
+        const period = (range && clamp(range.start, 1, PERIODS.length)) || periodAt(time) || 1;
+        const span = range && range.end >= range.start ? clamp(range.end - range.start + 1, 1, 6) : 2;
         pushCell(dayIdx, period, {
           kind: "lesson",
           courseId: course.id,
           lessonId: lesson.id,
-          title: `${course.name} · 第 ${pick(lesson, "indexNum", "index_num") || ""} 讲`,
+          title: `${course.name} · 第 ${pick(lesson, "indexNum", "index_num") || ""} 讲${formatLessonTitle(lesson) ? ` ${formatLessonTitle(lesson)}` : ""}`,
           room: pick(lesson, "location") || course.location || "",
           teacher: pick(lesson, "lecturer") || course.teacher || "",
           time: time ? `${time}${pick(lesson, "endTime", "end_time") ? `–${pick(lesson, "endTime", "end_time")}` : ""}` : "",
-          span: 2
+          span
         });
       }
     }
@@ -1475,7 +1573,7 @@
       type: "class",
       date: lesson.date,
       time: pick(lesson, "startTime", "start_time") || "",
-      title: `${(course && course.name) || ""} · 第 ${pick(lesson, "indexNum", "index_num") || ""} 讲 ${lesson.title || ""}`,
+      title: `${(course && course.name) || ""} · 第 ${pick(lesson, "indexNum", "index_num") || ""} 讲${formatLessonTitle(lesson) ? ` ${formatLessonTitle(lesson)}` : ""}`,
       sub: [pick(lesson, "location") || (course && course.location), pick(lesson, "lecturer") || (course && course.teacher)].filter(Boolean).join(" · "),
       action: `data-open-studio="${esc((course && course.id) || "")}|${esc(lesson.id)}"`
     }));
@@ -1498,19 +1596,29 @@
     }
     agendaItems.sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`));
 
+    const agendaByDate = new Map();
+    for (const item of agendaItems) {
+      const dateKey = String(item.date || "").slice(0, 10) || "未标注日期";
+      if (!agendaByDate.has(dateKey)) agendaByDate.set(dateKey, []);
+      agendaByDate.get(dateKey).push(item);
+    }
+
     const agenda = `
       <div class="agenda-list">
         ${
-          agendaItems.length
-            ? agendaItems
+          agendaByDate.size
+            ? [...agendaByDate.entries()]
                 .map(
-                  (item) => `
+                  ([dateKey, items]) => `
           <div class="card agenda-day-card">
             <div class="agenda-day-head">
-              <span class="agenda-day-title">${esc(fmtDate(item.date) || "日期未记录")}</span>
-              <span class="badge ${item.type === "ddl" ? "badge-rose" : "badge-blue"}">${item.type === "ddl" ? "DDL" : "课程"}</span>
+              <span class="agenda-day-title">${esc(fmtDate(dateKey) || "日期未记录")}</span>
+              <span class="badge badge-neutral">${items.length} 项安排</span>
             </div>
             <div class="agenda-items">
+              ${items
+                .map(
+                  (item) => `
               <div class="agenda-row" ${item.action}>
                 <span class="agenda-time mono">${esc(item.time || "—")}</span>
                 <span class="badge ${item.type === "ddl" ? "badge-rose" : "badge-blue"}">${item.type === "ddl" ? "DDL" : "课程"}</span>
@@ -1519,7 +1627,9 @@
                   <div class="agenda-sub">${esc(item.sub)}</div>
                 </div>
                 <span style="color:var(--ink-muted)">${ICONS.arrowRight}</span>
-              </div>
+              </div>`
+                )
+                .join("")}
             </div>
           </div>`
                 )
@@ -1628,6 +1738,23 @@
                     (assignment) => pick(assignment, "courseId", "course_id") === course.id && !pick(assignment, "completed", "done")
                   ).length;
                   const materials = asArray(detail && detail.materials);
+    const syncedMediaLessons = lessons
+      .filter(
+        (lesson) =>
+          asArray(pick(lesson, "slides")).length > 0 ||
+          asArray(pick(lesson, "asr")).length > 0 ||
+          pick(lesson, "pptStatus", "ppt_status") === "ready" ||
+          pick(lesson, "asrStatus", "asr_status") === "ready"
+      )
+      .slice()
+      .sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
+    const totalMaterialCount = materials.length + syncedMediaLessons.length;
+                  const syncedMedia = lessons.filter(
+                    (lesson) =>
+                      asArray(pick(lesson, "slides")).length > 0 ||
+                      asArray(pick(lesson, "asr")).length > 0 ||
+                      pick(lesson, "pptStatus", "ppt_status") === "ready"
+                  );
                   const latest = defaultLessonFor(detail) || lessons.find((lesson) => lesson.date) || null;
                   return `
                   <article class="card card-interactive course-card" data-open-course="${esc(course.id)}">
@@ -1658,8 +1785,8 @@
                         <div class="course-metric-label">待交作业</div>
                       </div>
                       <div class="course-metric">
-                        <div class="course-metric-num">${materials.length}</div>
-                        <div class="course-metric-label">课程资料</div>
+                        <div class="course-metric-num">${materials.length + syncedMedia.length}</div>
+                        <div class="course-metric-label">资料 / 课件</div>
                       </div>
                     </div>
 
@@ -1694,6 +1821,17 @@
     );
     const courseAssignments = liveAssignments.length ? liveAssignments : detailAssignments;
     const materials = asArray(detail && detail.materials);
+    const syncedMediaLessons = lessons
+      .filter(
+        (lesson) =>
+          asArray(pick(lesson, "slides")).length > 0 ||
+          asArray(pick(lesson, "asr")).length > 0 ||
+          pick(lesson, "pptStatus", "ppt_status") === "ready" ||
+          pick(lesson, "asrStatus", "asr_status") === "ready"
+      )
+      .slice()
+      .sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
+    const totalMaterialCount = materials.length + syncedMediaLessons.length;
     const rulesRaw = pick(course, "rules");
     let rules = rulesRaw && typeof rulesRaw === "object" ? rulesRaw : {};
     if (typeof rulesRaw === "string" && rulesRaw.trim()) {
@@ -1737,7 +1875,7 @@
                         : '<span class="badge badge-neutral">待生成</span>'
                     }
                   </div>
-                  <h3 class="lesson-card-title">${esc(lesson.title || "未命名课次")}</h3>
+                  <h3 class="lesson-card-title">${esc(formatLessonTitle(lesson) || "未命名课次")}</h3>
                   <p class="lesson-card-summary">${esc(
                     summary ? (summary.length > 110 ? `${summary.slice(0, 110)}…` : summary) : "尚未生成对齐笔记，可进入工作台生成或上传本地课件。"
                   )}</p>
@@ -1780,7 +1918,7 @@
             <button type="button" class="btn btn-secondary btn-sm" data-add-hw data-course="${esc(course.id)}">+ 手动添加作业</button>
           </div>`;
     } else if (state.courseTab === "materials") {
-      tabBody = materials.length
+      const filesBlock = materials.length
         ? `<div class="card" style="overflow:hidden">
             <div style="overflow-x:auto">
               <table class="materials-table">
@@ -1801,7 +1939,7 @@
                       return `
                       <tr>
                         <td style="font-weight:600;color:var(--ink-primary)">${esc(pick(material, "name") || "未命名文件")}${
-                          lesson ? `<div style="font-size:11.5px;color:var(--ink-muted)">${esc(lesson.title || "")}</div>` : ""
+                          lesson ? `<div style="font-size:11.5px;color:var(--ink-muted)">${esc(formatLessonTitle(lesson) || "")}</div>` : ""
                         }</td>
                         <td><span class="badge badge-neutral mono">${esc(String(pick(material, "mimeType", "mime_type") || "file").split("/").pop())}</span></td>
                         <td class="mono" style="font-size:12px;color:var(--ink-secondary)">${esc(fmtBytes(pick(material, "size")))}</td>
@@ -1819,10 +1957,62 @@
               </table>
             </div>
           </div>`
+        : "";
+
+      const zhiyunBlock = syncedMediaLessons.length
+        ? `<div class="card" style="overflow:hidden${materials.length ? ";margin-top:16px" : ""}">
+            <div style="padding:14px 16px;border-bottom:1px solid var(--border-subtle);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+              <div>
+                <strong style="font-size:14px;color:var(--ink-primary)">智云同步课件与课堂转写</strong>
+                <span style="margin-left:8px;font-size:12px;color:var(--ink-muted)">按课次自动拉取 PPT 画面与 ASR 逐句转写</span>
+              </div>
+              <span class="badge badge-blue">共 ${syncedMediaLessons.length} 讲</span>
+            </div>
+            <div style="overflow-x:auto">
+              <table class="materials-table">
+                <thead>
+                  <tr>
+                    <th>课次</th>
+                    <th>日期</th>
+                    <th>课件 / 语音</th>
+                    <th style="text-align:right">操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${syncedMediaLessons
+                    .map((lesson) => {
+                      const slideCount = asArray(pick(lesson, "slides")).length;
+                      const asrCount = asArray(pick(lesson, "asr")).length;
+                      const replay = pick(lesson, "replayUrl", "replay_url") || "";
+                      return `
+                      <tr>
+                        <td style="font-weight:600;color:var(--ink-primary)">第 ${esc(pick(lesson, "indexNum", "index_num") || "")} 讲 · ${esc(formatLessonTitle(lesson) || "未命名课次")}</td>
+                        <td class="mono" style="font-size:12px;color:var(--ink-muted)">${esc(fmtDate(lesson.date) || "—")}</td>
+                        <td>
+                          <span class="badge badge-neutral">${slideCount} 页 PPT</span>
+                          <span class="badge badge-neutral" style="margin-left:4px">${asrCount} 段 ASR</span>
+                        </td>
+                        <td style="text-align:right;white-space:nowrap">
+                          <div class="inline-actions" style="justify-content:flex-end">
+                            ${replay ? `<a class="btn btn-ghost btn-xs" href="${esc(replay)}" target="_blank" rel="noreferrer noopener">${ICONS.play} 回放</a>` : ""}
+                            <button type="button" class="btn btn-secondary btn-xs" data-open-studio="${esc(course.id)}|${esc(lesson.id)}">${ICONS.book} 打开工作台</button>
+                          </div>
+                        </td>
+                      </tr>`;
+                    })
+                    .join("")}
+                </tbody>
+              </table>
+            </div>
+          </div>`
+        : "";
+
+      tabBody = totalMaterialCount
+        ? `${filesBlock}${zhiyunBlock}`
         : `<div class="card empty-state">
             <span class="empty-icon">${ICONS.folder}</span>
             <strong>暂无课程资料</strong>
-            <span>智云课件会自动同步到这里，也可以上传本地 PPTX / PDF / ASR 文本。</span>
+            <span>智云课件与学在浙大附件会自动同步到这里，也可以上传本地 PPTX / PDF / ASR 文本。</span>
             <button type="button" class="btn btn-primary btn-sm" data-open-upload data-course="${esc(course.id)}">${ICONS.upload} 上传本地资料</button>
           </div>`;
     } else {
@@ -1888,7 +2078,7 @@
         ${[
           { id: "lessons", label: `课次与对齐笔记 (${lessons.length})` },
           { id: "assignments", label: `作业与 DDL (${courseAssignments.length})` },
-          { id: "materials", label: `课程资料 (${materials.length})` },
+          { id: "materials", label: `课程资料 (${totalMaterialCount})` },
           { id: "rules", label: "考核与课程规则" }
         ]
           .map(
@@ -1920,10 +2110,24 @@
 
   const renderLessonStudio = () => {
     const detail = state.details.get(state.activeCourseId);
-    const course = (detail && detail.course) || courseById(state.activeCourseId) || {};
+    const course = (detail && detail.course) || courseById(state.activeCourseId);
+    if (!course || !course.id) {
+      state.lessonData = null;
+      return `<div class="card empty-state">
+        <span class="empty-icon">${ICONS.book}</span>
+        <strong>该课程或课次已不存在</strong>
+        <span>演示数据可能已被清除，或课程已被删除。</span>
+        <div class="toolbar-group" style="justify-content:center">
+          <button type="button" class="btn btn-primary btn-sm" data-nav="dashboard">返回学习总览</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-nav="courses">查看我的课程</button>
+        </div>
+      </div>`;
+    }
     const lessons = asArray(detail && detail.lessons);
     const lesson =
-      (state.lessonData && state.lessonData.lesson) ||
+      (state.lessonData && state.lessonData.lesson && state.lessonData.lesson.id === state.activeLessonId
+        ? state.lessonData.lesson
+        : null) ||
       lessons.find((item) => item.id === state.activeLessonId) ||
       defaultLessonFor(detail) ||
       null;
@@ -1965,9 +2169,35 @@
         </div>
       </div>`;
 
+    const slideQuery = String(state.slideSearch || "").trim().toLowerCase();
+    const filteredSlides = slides.filter((slide) => {
+      if (state.slideOnlyKey) {
+        const hasTeacher = Boolean(pick(slide, "teacherNote", "teacher_note"));
+        const isKey = Boolean(pick(slide, "isKey", "is_key"));
+        const hasTags = asArray(pick(slide, "tags")).length > 0;
+        if (!hasTeacher && !isKey && !hasTags) return false;
+      }
+      if (!slideQuery) return true;
+      const pageNum = String(Number(pick(slide, "page")) || "");
+      const title = String(pick(slide, "title") || "").toLowerCase();
+      const bulletsText = asArray(pick(slide, "pptBullets", "ppt_bullets")).join(" ").toLowerCase();
+      const noteText = String(pick(slide, "teacherNote", "teacher_note") || "").toLowerCase();
+      const asrText = String(pick(slide, "asrExcerpt", "asr_excerpt") || "").toLowerCase();
+      return (
+        pageNum === slideQuery ||
+        `p.${pageNum}`.includes(slideQuery) ||
+        `第${pageNum}页`.includes(slideQuery) ||
+        title.includes(slideQuery) ||
+        bulletsText.includes(slideQuery) ||
+        noteText.includes(slideQuery) ||
+        asrText.includes(slideQuery)
+      );
+    });
+    const visibleSlides = filteredSlides.slice(0, Math.max(10, state.slideVisibleLimit || 40));
+
     let body = "";
     if (state.noteStyle === "detailed") {
-      const slideCards = slides
+      const slideCards = visibleSlides
         .map((slide) => {
           const page = Number(pick(slide, "page")) || 1;
           const seconds = Number(pick(slide, "createdSec", "created_sec", "timestampSec", "timestamp_sec")) || 0;
@@ -2014,7 +2244,11 @@
                   ${
                     teacherNote
                       ? `<ul class="bullet-list"><li>${esc(teacherNote)}</li></ul>`
-                      : `<div class="empty-state-inline">模型没有为这一页生成口述补充。</div>`
+                      : `<div class="empty-state-inline">${
+                          status === "ready"
+                            ? "这一页讲师未作额外口述补充。"
+                            : "尚未生成 AI 口述补充，点击上方「AI 生成对齐笔记」即可提炼。"
+                        }</div>`
                   }
                   ${asrExcerpt ? `<div class="exam-callout">${esc(asrExcerpt)}</div>` : ""}
                 </div>
@@ -2045,18 +2279,40 @@
         })
         .join("");
 
+      const remainingSlides = Math.max(0, filteredSlides.length - visibleSlides.length);
+      const moreSlidesBar = remainingSlides
+        ? `<div class="card" style="padding:12px 16px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+            <span style="font-size:12.5px;color:var(--ink-secondary)">已显示前 ${visibleSlides.length} 页（共 ${filteredSlides.length} 页）</span>
+            <div class="toolbar-group">
+              <button type="button" class="btn btn-secondary btn-xs" data-slide-show-more>再加载 40 页</button>
+              <button type="button" class="btn btn-ghost btn-xs" data-slide-show-all>显示全部 (${filteredSlides.length})</button>
+            </div>
+          </div>`
+        : "";
+
       body = slides.length
         ? `<div class="studio-dual-pane">
             <aside class="card slide-rail" aria-label="PPT 逐页导航">
               <div class="slide-rail-head">
                 <span>PPT 逐页导航</span>
-                <span class="mono">${slides.length} 页</span>
+                <span class="mono">${filteredSlides.length}/${slides.length} 页</span>
               </div>
-              ${slides
-                .map((slide) => {
-                  const page = Number(pick(slide, "page")) || 1;
-                  const seconds = Number(pick(slide, "createdSec", "created_sec", "timestampSec", "timestamp_sec")) || 0;
-                  return `
+              <div class="slide-rail-controls">
+                <div class="slide-rail-filter-row">
+                  <input id="slide-search-input" class="input" placeholder="筛选页码或关键词…" value="${esc(state.slideSearch)}" />
+                </div>
+                <label class="source-check-row" style="font-size:12px;color:var(--ink-secondary)">
+                  <input type="checkbox" data-slide-only-key ${state.slideOnlyKey ? "checked" : ""} />
+                  <span>仅看重点 / 有讲解页面</span>
+                </label>
+              </div>
+              ${
+                visibleSlides.length
+                  ? visibleSlides
+                      .map((slide) => {
+                        const page = Number(pick(slide, "page")) || 1;
+                        const seconds = Number(pick(slide, "createdSec", "created_sec", "timestampSec", "timestamp_sec")) || 0;
+                        return `
                   <button type="button" class="slide-nav-card ${state.activeSlidePage === page ? "is-active" : ""}" data-select-slide="${page}">
                     <div class="slide-nav-top">
                       <span class="slide-page-badge mono">P.${page}</span>
@@ -2065,27 +2321,43 @@
                     <div class="slide-nav-title">${esc(pick(slide, "title") || `第 ${page} 页`)}</div>
                     ${seconds ? `<div class="slide-nav-time mono">▶ ${esc(fmtDuration(seconds))}</div>` : ""}
                   </button>`;
-                })
-                .join("")}
+                      })
+                      .join("")
+                  : `<div class="empty-state-inline">没有符合筛选条件的页码</div>`
+              }
+              ${
+                remainingSlides
+                  ? `<button type="button" class="btn btn-secondary btn-xs" data-slide-show-more style="width:100%">加载后续页码（还有 ${remainingSlides} 页）</button>`
+                  : ""
+              }
             </aside>
-            <div class="aligned-stream">${slideCards}</div>
+            <div class="aligned-stream">
+              ${visibleSlides.length ? slideCards : `<div class="card empty-state"><strong>没有匹配的 PPT 页面</strong><span>请清空筛选条件或关闭「仅看重点」开关。</span></div>`}
+              ${moreSlidesBar}
+            </div>
           </div>`
         : `<div class="card">
             <div class="md-body">${styleMarkdown ? renderMarkdown(styleMarkdown) : renderMarkdown(String(summary || "暂无逐页对齐数据。"))}</div>
           </div>`;
     } else {
-      const markdown = styleMarkdown || (state.noteStyle === "exam" ? asText(pick(notes, "detailed")) : asText(pick(notes, "detailed")));
+      const styleTitle = state.noteStyle === "exam" ? "考前冲刺" : "精简大纲";
+      const markdown = styleMarkdown || asText(pick(notes, "detailed"));
+      const notice = `
+        <div class="view-mode-notice">
+          <span>当前正在查看「<strong>${styleTitle}</strong>」汇总视图；切回「逐页精讲」可浏览 PPT × ASR 双栏逐页对照与原始转写。</span>
+          <button type="button" class="btn btn-secondary btn-xs" data-note-style="detailed">切回逐页精讲</button>
+        </div>`;
       body = markdown
-        ? `<div class="card">
+        ? `${notice}<div class="card">
             <div style="display:flex;align-items:center;justify-content:flex-end;gap:10px;flex-wrap:wrap;margin-bottom:4px">
               <button type="button" class="btn btn-soft btn-xs" data-copy-notes="${esc(state.noteStyle)}">${ICONS.copy} 复制为 Markdown</button>
             </div>
             <div class="md-body">${renderMarkdown(markdown)}</div>
           </div>`
-        : `<div class="card empty-state">
+        : `${notice}<div class="card empty-state">
             <span class="empty-icon">${ICONS.sparkles}</span>
             <strong>该风格还没有内容</strong>
-            <span>可以先切换到「逐页精讲」，或点击上方按钮重新生成笔记。</span>
+            <span>可以先切换到「逐页精讲」，或点击上方「${status === "ready" ? "AI 重新生成对齐笔记" : "AI 生成对齐笔记"}」按钮。</span>
           </div>`;
     }
 
@@ -2106,9 +2378,9 @@
             ${lessons
               .map(
                 (item) =>
-                  `<option value="${esc(item.id)}" ${item.id === lesson.id ? "selected" : ""}>第 ${esc(pick(item, "indexNum", "index_num") || "")} 讲 · ${esc(
-                    item.title || ""
-                  )}${item.date ? ` (${esc(fmtDate(item.date))})` : ""}</option>`
+                  `<option value="${esc(item.id)}" ${item.id === lesson.id ? "selected" : ""}>第 ${esc(pick(item, "indexNum", "index_num") || "")} 讲${
+                    formatLessonTitle(item) ? ` · ${esc(formatLessonTitle(item))}` : ""
+                  }${item.date ? ` (${esc(fmtDate(item.date))})` : ""}</option>`
               )
               .join("")}
           </select>
@@ -2120,7 +2392,7 @@
             ]
               .map(
                 (style) =>
-                  `<button type="button" class="pill-tab ${state.noteStyle === style.id ? "is-active" : ""}" data-note-style="${style.id}">${style.label}</button>`
+                  `<button type="button" class="pill-tab ${state.noteStyle === style.id ? "is-active" : ""}" role="tab" aria-selected="${state.noteStyle === style.id}" data-note-style="${style.id}">${style.label}</button>`
               )
               .join("")}
           </div>
@@ -2132,7 +2404,7 @@
               : ""
           }
           <button type="button" class="btn btn-secondary btn-sm" data-align-lesson="${esc(lesson.id)}" ${state.aligning ? "disabled" : ""}>
-            ${state.aligning ? `<span class="spinner"></span> 生成中…` : `${ICONS.sparkles} AI 重新生成对齐笔记`}
+            ${state.aligning ? `<span class="spinner"></span> 生成中…` : `${ICONS.sparkles} ${status === "ready" ? "AI 重新生成对齐笔记" : "AI 生成对齐笔记"}`}
           </button>
           <button type="button" class="btn btn-primary btn-sm" data-export-lesson-md="${esc(lesson.id)}">${ICONS.download} 导出 Markdown</button>
         </div>
@@ -2146,7 +2418,11 @@
                   <span class="badge badge-blue">本讲要点</span>
                   <span style="font-size:12px;color:var(--ink-muted)">${esc(fmtDate(lesson.date))} · ${slides.length} 页 PPT 对齐 · ${
                     asArray(pick(lesson, "asr")).length
-                  } 段 ASR${pick(notes, "modelUsed", "model_used") ? ` · ${esc(pick(notes, "modelUsed", "model_used"))}` : ""}</span>
+                  } 段 ASR${
+                    pick(notes, "modelUsed", "model_used") && !/^demo-/i.test(String(pick(notes, "modelUsed", "model_used")))
+                      ? ` · ${esc(pick(notes, "modelUsed", "model_used"))}`
+                      : ""
+                  }</span>
                 </div>
                 ${summary ? `<p style="margin:10px 0 0;font-size:13.5px;line-height:1.7;color:var(--ink-secondary)">${esc(summary)}</p>` : ""}
                 ${
@@ -2164,7 +2440,7 @@
                           .slice(0, 4)
                           .map((alert) => `· ${esc(pick(alert, "summary") || alert)}${pick(alert, "evidence") ? `（原文：${esc(pick(alert, "evidence"))}）` : ""}`)
                           .join("<br/>")}
-                        ${warnings.length ? `<div style="margin-top:6px;color:var(--ink-muted)">${esc(warnings.slice(0, 3).join("；"))}</div>` : ""}
+                        ${warnings.length ? `<div style="margin-top:6px;color:var(--ink-muted)">${esc(joinNotes(warnings.slice(0, 3)))}</div>` : ""}
                       </div>
                     </div>`
                   : ""
@@ -2254,12 +2530,25 @@
         if (message.role === "user") {
           return `<div class="chat-msg chat-msg-user">${esc(message.content)}</div>`;
         }
+        const looksLikeFailure =
+          message.isError || /^(?:（本次回答没有完成|这次没有生成有效回答|模型未返回有效回答)/.test(String(message.content || "").trim());
         return `<div class="chat-msg chat-msg-ai">
           <div class="ai-msg-head">
             <span style="display:inline-flex;align-items:center;gap:6px;font-weight:600;color:var(--accent)">${ICONS.sparkles} 求是学伴</span>
             <span>${esc(message.meta || "基于本机课程资料与引用作答")}</span>
           </div>
           <div class="ai-msg-body md-body">${renderMarkdown(message.content || "")}</div>
+          ${
+            looksLikeFailure
+              ? `<div class="copilot-error-callout">
+                  <span>未能完成本次回答。</span>
+                  <div class="inline-actions">
+                    ${state.lastCopilotPrompt ? `<button type="button" class="btn btn-primary btn-xs" data-retry-copilot>重新发送</button>` : ""}
+                    <button type="button" class="btn btn-secondary btn-xs" data-open-model-settings>检查模型设置</button>
+                  </div>
+                </div>`
+              : ""
+          }
           ${renderCitationBar(message.citations)}
         </div>`;
       })
@@ -2445,6 +2734,7 @@
       toast("请先在「同步与设置 → AI 模型」中配置一个模型", "warn");
       return;
     }
+    state.lastCopilotPrompt = query;
     const controller = typeof AbortController === "function" ? new AbortController() : null;
     state.copilot.abort = controller;
     state.copilot.messages.push({ role: "user", content: query, citations: [] });
@@ -2556,7 +2846,8 @@
         role: "assistant",
         content: state.copilot.streamContent || `（本次回答没有完成：${message}）`,
         citations: state.copilot.streamCitations,
-        meta: "请求未完成"
+        meta: "请求未完成",
+        isError: true
       });
       toast(message, "error");
     } finally {
@@ -2615,10 +2906,26 @@
                   <span class="badge ${state.vault.hasSessionCookies ? "badge-blue" : "badge-neutral"}">${
                     state.vault.hasSessionCookies ? "已有可用会话 Cookie" : "暂无会话 Cookie"
                   }</span>
+                  ${
+                    state.zjuTestResult
+                      ? `<span class="badge ${state.zjuTestResult.ok ? "badge-emerald" : "badge-rose"}">${
+                          state.zjuTestResult.ok
+                            ? `已验证 · ${esc(state.zjuTestResult.testedAt)}`
+                            : `验证失败 · ${esc(state.zjuTestResult.testedAt)}`
+                        }</span>`
+                      : ""
+                  }
                 </div>`
               : `<div class="privacy-callout" style="margin-bottom:12px">
                   <span class="privacy-callout-icon">${ICONS.shield}</span>
                   <div>还没有保存浙大账号。填写后可测试登录并开始同步课表、智云课堂与学在浙大。</div>
+                  ${
+                    state.zjuTestResult
+                      ? `<span class="badge ${state.zjuTestResult.ok ? "badge-emerald" : "badge-rose"}">${esc(
+                          state.zjuTestResult.ok ? `已验证 · ${state.zjuTestResult.testedAt}` : state.zjuTestResult.message || "验证失败"
+                        )}</span>`
+                      : ""
+                  }
                 </div>`
           }
 
@@ -2648,7 +2955,7 @@
           <div class="toolbar-group" style="padding-top:4px">
             <button type="button" class="btn btn-primary btn-sm" data-save-credentials>保存凭据</button>
             <button type="button" class="btn btn-secondary btn-sm" data-test-connection>测试登录</button>
-            <button type="button" class="btn btn-ghost btn-sm danger-text" data-clear-credentials>清除已保存凭据</button>
+            <button type="button" class="btn btn-ghost btn-sm danger-text" data-clear-credentials ${configured ? "" : "disabled"}>清除已保存凭据</button>
           </div>
           <div class="field-hint">如遇到图形验证码，应用会暂停并弹出验证码输入，由你本人完成。</div>
         </div>
@@ -2845,6 +3152,22 @@
             <button type="button" class="btn btn-secondary btn-sm" data-test-model>测试连通性</button>
             ${isCreating ? `<button type="button" class="btn btn-ghost btn-sm" data-cancel-model>取消</button>` : ""}
           </div>
+          ${
+            state.modelDraftTest
+              ? `<div style="margin-top:8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                  <span class="badge ${state.modelDraftTest.ok ? "badge-emerald" : "badge-rose"}">${
+                    state.modelDraftTest.ok
+                      ? `连通成功 · ${esc(state.modelDraftTest.model || form.model || "")} · ${esc(String(state.modelDraftTest.latencyMs || "?"))}ms`
+                      : `测试失败：${esc(state.modelDraftTest.error || "未知错误")}`
+                  }</span>
+                  ${
+                    isCreating && state.modelDraftTest.ok
+                      ? `<span style="font-size:12px;color:var(--ink-muted)">表单内容已保留，可直接点击「保存并添加到列表」。</span>`
+                      : ""
+                  }
+                </div>`
+              : ""
+          }
         </div>`
       : `<div class="empty-state">
           <span class="empty-icon">${ICONS.sparkles}</span>
@@ -3022,10 +3345,13 @@
             <input id="set-obsidian-dir" class="input mono" placeholder="/Users/you/Documents/Obsidian/Study-Vault" value="${esc(
               settings.obsidianDir || ""
             )}" />
+            <div class="field-hint">上方灰字仅为示例路径；请填入你本机实际的 Obsidian 仓库绝对路径。</div>
           </div>
 
           <div class="toolbar-group">
-            <button type="button" class="btn btn-primary btn-sm" data-export-obsidian>${ICONS.download} 立即导出到 Obsidian Vault</button>
+            <button id="export-obsidian-btn" type="button" class="btn btn-primary btn-sm" data-export-obsidian ${
+              String(settings.obsidianDir || "").trim() ? "" : "disabled"
+            }>${ICONS.download} 立即导出到 Obsidian Vault</button>
             <button type="button" class="btn btn-secondary btn-sm" data-save-storage>保存设置</button>
           </div>
         </div>
@@ -3037,8 +3363,8 @@
             <dt>课程</dt><dd>${state.courses.length}</dd>
             <dt>课次</dt><dd>${allLessons().length}</dd>
             <dt>作业</dt><dd>${state.assignments.length}</dd>
-            <dt>索引文档</dt><dd>${esc(String(stats.documents || stats.docs || stats.total || "—"))}</dd>
-            <dt>索引片段</dt><dd>${esc(String(stats.chunks || stats.passages || "—"))}</dd>
+            <dt>索引文档</dt><dd>${esc(String(stats.totalDocs ?? stats.documents ?? stats.docs ?? stats.total ?? 0))}</dd>
+            <dt>索引片段</dt><dd>${esc(String((Number(stats.slides) || 0) + (Number(stats.asrChunks) || 0) || stats.chunks || stats.passages || 0))}</dd>
           </dl>
 
           <div class="field-group" style="border-top:1px solid var(--border-subtle);padding-top:12px">
@@ -3143,6 +3469,14 @@
               <span class="privacy-callout-icon">${ICONS.shield}</span>
               <div><strong>本机运行：</strong>同步在本机 Node 服务中完成；课件、录音转写与笔记都只写入本地 SQLite。</div>
             </div>
+            ${
+              state.vault && state.vault.configured
+                ? `<div class="privacy-callout" style="background:var(--emerald-soft);border-color:rgba(16,185,129,0.28)">
+                    <span class="privacy-callout-icon" style="color:var(--emerald)">${ICONS.check}</span>
+                    <div><strong>已连接账号：</strong><span class="mono">${esc(state.vault.usernameMasked || "")}</span>。可直接点击「下一步」，或填写新学号/密码更新。</div>
+                  </div>`
+                : ""
+            }
 
             <div class="field-group">
               <div class="field-label">学生身份（决定教务课表接口）</div>
@@ -3270,6 +3604,11 @@
         </div>
         <div class="modal-footer">
           <button type="button" class="btn btn-secondary" data-ob-step="1">${ICONS.arrowLeft} 上一步</button>
+          ${
+            models.length
+              ? `<button type="button" class="btn btn-secondary" data-ob-use-existing ${ob.busy ? "disabled" : ""}>沿用已有模型并完成</button>`
+              : ""
+          }
           <button type="button" class="btn btn-primary" data-ob-finish ${ob.busy ? "disabled" : ""}>${
             ob.busy ? '<span class="spinner"></span> 处理中…' : `保存并开始首次同步 ${ICONS.arrowRight}`
           }</button>
@@ -3391,6 +3730,7 @@
       const saved = data.model;
       state.editingModelId = saved && saved.id ? saved.id : state.models[0] ? state.models[0].id : "";
       state.modelDraft = null;
+      state.modelDraftTest = null;
       if (saved && saved.id && !state.bindings.copilot) {
         try {
           const bound = await api("/api/models/bindings", {
@@ -3411,6 +3751,7 @@
 
   const testModel = async () => {
     const form = readModelEditor();
+    state.modelDraft = { ...form };
     const isExisting = state.editingModelId && state.editingModelId !== "__new__";
     try {
       toast("正在测试连通性…", "info");
@@ -3421,12 +3762,25 @@
         model: form.model
       };
       const data = await api("/api/models/test", { method: "POST", body: payload });
+      state.modelDraftTest = {
+        ok: Boolean(data.ok),
+        model: data.model || form.model || "",
+        latencyMs: data.latencyMs || 0,
+        error: data.error || ""
+      };
       if (data.ok) toast(`连通成功：${data.model || form.model} · ${data.latencyMs || "?"}ms`, "success");
       else toast(`测试失败：${data.error || "未知错误"}`, "error");
       await loadBootstrap();
       renderAll({ keepScroll: true });
     } catch (err) {
+      state.modelDraftTest = {
+        ok: false,
+        model: form.model || "",
+        latencyMs: 0,
+        error: err.message || "测试失败"
+      };
       toast(err.message, "error");
+      renderAll({ keepScroll: true });
     }
   };
 
@@ -3904,10 +4258,74 @@
     if (!window.confirm("确定移除全部虚构演示数据吗？已同步的真实课程不会被删除。")) return;
     try {
       await api("/api/demo/clear", { method: "POST", body: {} });
+      state.lessonData = null;
       toast("演示数据已清除", "success");
       await refreshAll();
+      if (
+        (state.view === "course-detail" || state.view === "lesson-studio") &&
+        (!state.activeCourseId || !courseById(state.activeCourseId))
+      ) {
+        state.activeCourseId = "";
+        state.activeLessonId = "";
+        navigateTo("dashboard");
+      }
     } catch (err) {
       toast(err.message, "error");
+    }
+  };
+
+  const hashForState = () => {
+    if (state.view === "course-detail" && state.activeCourseId) {
+      return `#/course/${encodeURIComponent(state.activeCourseId)}/${encodeURIComponent(state.courseTab || "lessons")}`;
+    }
+    if (state.view === "lesson-studio" && state.activeCourseId) {
+      const lessonSeg = state.activeLessonId ? `/${encodeURIComponent(state.activeLessonId)}` : "";
+      return `#/lesson/${encodeURIComponent(state.activeCourseId)}${lessonSeg}`;
+    }
+    if (state.view === "settings") {
+      return `#/settings/${encodeURIComponent(state.settingsTab || "account")}`;
+    }
+    return `#/${encodeURIComponent(state.view || "dashboard")}`;
+  };
+
+  const syncHash = () => {
+    if (state.applyingHash || typeof window === "undefined") return;
+    const nextHash = hashForState();
+    if (window.location.hash !== nextHash) {
+      try {
+        window.history.replaceState(null, "", nextHash);
+      } catch (_) {
+        window.location.hash = nextHash;
+      }
+    }
+  };
+
+  const applyHashRoute = async () => {
+    const raw = String(window.location.hash || "").replace(/^#\/?/, "");
+    if (!raw) return;
+    const parts = raw.split("/").map((seg) => {
+      try {
+        return decodeURIComponent(seg);
+      } catch (_) {
+        return seg;
+      }
+    });
+    const route = parts[0];
+    state.applyingHash = true;
+    try {
+      if (route === "course" && parts[1]) {
+        if (parts[2]) state.courseTab = parts[2];
+        await openCourse(parts[1]);
+      } else if (route === "lesson" && parts[1]) {
+        await openLessonStudio(parts[1], parts[2] || "");
+      } else if (route === "settings") {
+        const tab = ["account", "models", "storage"].includes(parts[1]) ? parts[1] : "account";
+        navigateTo("settings", { settingsTab: tab });
+      } else if (["dashboard", "schedule", "courses", "copilot"].includes(route)) {
+        navigateTo(route);
+      }
+    } finally {
+      state.applyingHash = false;
     }
   };
 
@@ -3960,6 +4378,7 @@
     state.activeSlidePage = null;
     state.expandedAsr = new Set();
     if (view === "lesson-studio" && !state.activeLessonId) state.activeLessonId = "";
+    syncHash();
     renderAll({ resetScroll: true });
     window.scrollTo({ top: 0, behavior: "instant" });
     if (view === "copilot" && !state.copilot.loaded) {
@@ -3972,8 +4391,12 @@
   const openCourse = async (courseId) => {
     if (!courseId) return;
     state.activeCourseId = courseId;
-    state.courseTab = "lessons";
+    state.courseTab = state.courseTab && ["lessons", "assignments", "materials", "rules"].includes(state.courseTab)
+      ? state.courseTab
+      : "lessons";
+    if (!state.applyingHash) state.courseTab = "lessons";
     state.view = "course-detail";
+    syncHash();
     renderAll({ resetScroll: true });
     try {
       await ensureCourse(courseId);
@@ -3991,6 +4414,10 @@
     state.lessonLoading = true;
     state.activeSlidePage = null;
     state.expandedAsr = new Set();
+    state.slideSearch = "";
+    state.slideOnlyKey = false;
+    state.slideVisibleLimit = 40;
+    syncHash();
     renderAll({ resetScroll: true });
     try {
       if (state.activeCourseId) await ensureCourse(state.activeCourseId);
@@ -4007,6 +4434,7 @@
       state.lessonData = { course: data.course, lesson: data.lesson, assignments: asArray(data.assignments), materials: asArray(data.materials) };
       state.activeLessonId = data.lesson && data.lesson.id ? data.lesson.id : targetLessonId;
       if (data.course && data.course.id) state.activeCourseId = data.course.id;
+      syncHash();
       state.noteStyle = ["detailed", "exam", "outline"].includes(state.noteStyle) ? state.noteStyle : "detailed";
     } catch (err) {
       toast(err.message, "error");
@@ -4084,10 +4512,22 @@
         openCaptcha("test", { ...data, creds });
         return;
       }
+      state.zjuTestResult = {
+        ok: Boolean(data.ok),
+        message: data.message || (data.ok ? "登录成功" : "登录失败"),
+        testedAt: new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })
+      };
       if (data.ok) toast(data.message || "登录成功", "success");
       else toast(data.message || "登录失败，请检查学号与密码", "error");
+      renderAll({ keepScroll: true });
     } catch (err) {
+      state.zjuTestResult = {
+        ok: false,
+        message: err.message || "登录测试失败",
+        testedAt: new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })
+      };
       toast(err.message, "error");
+      renderAll({ keepScroll: true });
     }
   };
 
@@ -4096,6 +4536,7 @@
     try {
       const data = await api("/api/zju/credentials", { method: "DELETE" });
       state.vault = data.vault || { configured: false };
+      state.zjuTestResult = null;
       toast("凭据已清除", "success");
       renderAll({ keepScroll: true });
     } catch (err) {
@@ -4325,6 +4766,7 @@
       const settingsTabBtn = closest("[data-settings-tab]");
       if (settingsTabBtn) {
         state.settingsTab = settingsTabBtn.dataset.settingsTab;
+        syncHash();
         renderAll({ keepScroll: true });
         return;
       }
@@ -4404,6 +4846,7 @@
       const courseTabBtn = closest("[data-course-tab]");
       if (courseTabBtn) {
         state.courseTab = courseTabBtn.dataset.courseTab;
+        syncHash();
         renderAll({ keepScroll: true });
         return;
       }
@@ -4539,11 +4982,28 @@
       if (slideBtn) {
         const page = Number(slideBtn.dataset.selectSlide);
         state.activeSlidePage = page;
+        const allSlides = asArray(
+          state.lessonData && state.lessonData.lesson ? pick(state.lessonData.lesson, "slides") : []
+        );
+        const idx = allSlides.findIndex((s) => Number(pick(s, "page")) === page);
+        if (idx >= state.slideVisibleLimit) state.slideVisibleLimit = idx + 15;
         renderAll({ keepScroll: true });
         requestAnimationFrame(() => {
           const card = document.getElementById(`slide-card-${page}`);
           if (card) card.scrollIntoView({ behavior: "smooth", block: "center" });
         });
+        return;
+      }
+
+      if (closest("[data-slide-show-more]")) {
+        state.slideVisibleLimit = (state.slideVisibleLimit || 40) + 40;
+        renderAll({ keepScroll: true });
+        return;
+      }
+
+      if (closest("[data-slide-show-all]")) {
+        state.slideVisibleLimit = 99999;
+        renderAll({ keepScroll: true });
         return;
       }
 
@@ -4612,6 +5072,16 @@
         return;
       }
 
+      if (closest("[data-retry-copilot]")) {
+        if (state.lastCopilotPrompt) await sendCopilot(state.lastCopilotPrompt);
+        return;
+      }
+
+      if (closest("[data-open-model-settings]")) {
+        navigateTo("settings", { settingsTab: "models" });
+        return;
+      }
+
       if (closest("[data-stop-copilot]")) {
         if (state.copilot.abort) state.copilot.abort.abort();
         return;
@@ -4671,6 +5141,7 @@
 
       if (closest("[data-add-model]")) {
         state.editingModelId = "__new__";
+        state.modelDraftTest = null;
         state.modelDraft = {
           id: "__new__",
           name: "",
@@ -4692,6 +5163,7 @@
       if (modelSelectBtn) {
         state.editingModelId = modelSelectBtn.dataset.selectModel;
         state.modelDraft = null;
+        state.modelDraftTest = null;
         renderAll({ keepScroll: true });
         return;
       }
@@ -4736,6 +5208,7 @@
       if (closest("[data-cancel-model]")) {
         state.editingModelId = state.models[0] ? state.models[0].id : "";
         state.modelDraft = null;
+        state.modelDraftTest = null;
         renderAll({ keepScroll: true });
         return;
       }
@@ -4879,6 +5352,49 @@
         return;
       }
 
+      if (closest("[data-ob-use-existing]")) {
+        state.onboarding.busy = true;
+        state.onboarding.status = "正在完成向导配置…";
+        state.onboarding.statusKind = "info";
+        renderOnboarding();
+        try {
+          captureOnboardForm();
+          const draft = state.onboarding.draft || {};
+          if (draft.studentId && draft.password) {
+            const credentialResult = await api("/api/zju/credentials", {
+              method: "PUT",
+              body: { username: draft.studentId, password: draft.password, identityType: state.onboarding.identityType }
+            });
+            state.vault = credentialResult.vault || state.vault;
+            state.settings = credentialResult.settings || state.settings;
+          }
+          await api("/api/settings", {
+            method: "PUT",
+            body: {
+              onboardingCompleted: true,
+              identityType: state.onboarding.identityType,
+              sources: { ...state.onboarding.sources },
+              autoAlignNotes: true,
+              autoExtractHw: true
+            }
+          });
+          state.onboarding.busy = false;
+          state.onboarding.open = false;
+          closeAllModals();
+          await loadBootstrap();
+          await refreshCourses();
+          toast("已沿用现有模型配置", "success");
+          renderAll({ resetScroll: true });
+          if (state.vault.configured && state.courses.length === 0) startSync();
+        } catch (err) {
+          state.onboarding.busy = false;
+          state.onboarding.status = err.message;
+          state.onboarding.statusKind = "error";
+          renderOnboarding();
+        }
+        return;
+      }
+
       if (closest("[data-ob-finish]")) {
         captureOnboardForm();
         const draft = state.onboarding.draft || {};
@@ -4974,11 +5490,18 @@
             });
             if (data.ok) {
               closeCaptcha();
+              state.zjuTestResult = {
+                ok: true,
+                message: data.message || "验证通过，登录成功",
+                testedAt: new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })
+              };
               toast(data.message || "验证通过，登录成功", "success");
               if (state.onboarding.open) {
                 state.onboarding.status = "验证码已通过，登录成功。";
                 state.onboarding.statusKind = "success";
                 renderOnboarding();
+              } else {
+                renderAll({ keepScroll: true });
               }
             } else {
               state.captcha.busy = false;
@@ -5084,11 +5607,38 @@
         state.onboarding.sources[target.dataset.obSrc] = target.checked;
         return;
       }
+      if (target.matches("[data-slide-only-key]")) {
+        state.slideOnlyKey = Boolean(target.checked);
+        renderAll({ keepScroll: true });
+        return;
+      }
+    });
+
+    window.addEventListener("hashchange", () => {
+      if (state.booted) applyHashRoute();
     });
 
     document.addEventListener("input", (event) => {
       const target = event.target;
       if (!target) return;
+      if (target.id === "set-obsidian-dir") {
+        const exportBtn = document.getElementById("export-obsidian-btn");
+        if (exportBtn) exportBtn.disabled = !target.value.trim();
+        return;
+      }
+      if (target.id === "slide-search-input") {
+        const cursor = target.selectionStart;
+        state.slideSearch = target.value;
+        renderAll({ keepScroll: true });
+        const nextInput = document.getElementById("slide-search-input");
+        if (nextInput) {
+          nextInput.focus();
+          if (typeof cursor === "number") {
+            try { nextInput.setSelectionRange(cursor, cursor); } catch (_) {}
+          }
+        }
+        return;
+      }
       if (target.id === "set-student-id") {
         state.accountDraft.studentId = target.value;
         return;
@@ -5199,6 +5749,7 @@
 
       await refreshCourses();
       await Promise.all([loadAllCourseDetails(), refreshAssignments()]);
+      await applyHashRoute();
       renderAll({ resetScroll: true });
       if (state.view === "copilot") await loadCopilotHistory();
 

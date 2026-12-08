@@ -7,6 +7,7 @@
  */
 
 import {fetchWithJar} from './http-client.mjs';
+import {cleanTeacherNames, normalizeSemesterLabel} from './matcher.mjs';
 
 const AUTH_URL =
   'https://tgmedia.cmc.zju.edu.cn/index.php?r=auth/login&auType=cmc&tenant_code=112&forward=https%3A%2F%2Fclassroom.zju.edu.cn%2F';
@@ -150,26 +151,23 @@ export function lastCalendarMonths(count = 4, now = new Date()) {
 }
 
 function teacherNames(entry) {
-  const names = [];
-  const push = (value) => {
-    if (!value) return;
-    if (Array.isArray(value)) {
-      for (const item of value) push(item);
-      return;
-    }
-    if (typeof value === 'object') {
-      push(value.name ?? value.realname ?? value.real_name ?? value.teacher_name);
-      return;
-    }
-    const text = String(value).trim();
-    if (text) names.push(text);
-  };
-  push(entry.teachers);
-  push(entry.teacher);
-  push(entry.lecturer_name);
-  push(entry.realname);
-  push(entry.lecturer);
-  return [...new Set(names)].join('、');
+  return cleanTeacherNames([
+    entry.teachers,
+    entry.teacher,
+    entry.lecturer_name,
+    entry.realname,
+    entry.lecturer,
+  ]);
+}
+
+function cleanLessonTitle(rawTitle, date) {
+  let title = String(rawTitle || '').trim();
+  if (!title) return '';
+  if (date && title.startsWith(date)) {
+    const rest = title.slice(date.length).trim();
+    if (rest) return rest;
+  }
+  return title;
 }
 
 function normalizeZhiyunCourse(entry) {
@@ -185,7 +183,9 @@ function normalizeZhiyunCourse(entry) {
       pickFirst(entry.title, entry.course_name, entry.courseName, entry.sub_title),
     ).trim(),
     teacher: teacherNames(entry),
-    semester: String(pickFirst(entry.term_name, entry.termName, entry.term)).trim(),
+    semester: normalizeSemesterLabel(
+      pickFirst(entry.term_name, entry.termName, entry.term),
+    ),
     campus: '',
     location: String(pickFirst(entry.room_name, entry.roomName)).trim(),
     schedule: [],
@@ -215,19 +215,20 @@ function normalizeZhiyunLesson(entry, courseId) {
   const start = toShanghaiParts(begin);
   const finish = toShanghaiParts(end);
   if (!subId && !start.date) return null;
+  const rawTitle = String(
+    pickFirst(entry.sub_title, entry.subTitle, entry.title, entry.course_name),
+  ).trim();
   return {
     zhiyunCourseId: courseSourceId,
     zhiyunSubId: subId,
-    title: String(
-      pickFirst(entry.sub_title, entry.subTitle, entry.title, entry.course_name),
-    ).trim(),
+    title: cleanLessonTitle(rawTitle, start.date) || rawTitle,
     date: start.date,
     startTime: start.time,
     endTime: finish.time,
     location: String(pickFirst(entry.room_name, entry.roomName, entry.location)).trim(),
-    lecturer: String(
+    lecturer: cleanTeacherNames(
       pickFirst(entry.lecturer_name, entry.lecturerName, entry.realname, entry.teacher),
-    ).trim(),
+    ),
     replayUrl: subId
       ? `${CLASSROOM}/livingroom?course_id=${encodeURIComponent(courseSourceId)}&sub_id=${encodeURIComponent(subId)}`
       : '',
@@ -444,7 +445,8 @@ export async function fetchZhiyunLessonPpt(
   const sid = String(subId || '').trim();
   if (!cid || !sid) return [];
 
-  const rawItems = [];
+  const frames = [];
+  const seenFrameKeys = new Set();
   for (let page = 1; page <= PPT_MAX_PAGES; page += 1) {
     const url = `${CLASSROOM}/pptnote/v1/schedule/search-ppt?course_id=${encodeURIComponent(cid)}&sub_id=${encodeURIComponent(sid)}&page=${page}&per_page=${PPT_PAGE_SIZE}`;
     let payload = null;
@@ -465,37 +467,52 @@ export async function fetchZhiyunLessonPpt(
       payload?.data,
     );
     if (!list.length) break;
-    rawItems.push(...list);
-    if (list.length < PPT_PAGE_SIZE) break;
-    if (rawItems.length >= PPT_MAX_PAGES * PPT_PAGE_SIZE) break;
-  }
 
-  const frames = [];
-  for (const item of rawItems) {
-    if (!item || typeof item !== 'object') continue;
-    let content = item.content;
-    if (typeof content === 'string') {
-      try {
-        content = JSON.parse(content);
-      } catch {
+    let addedInPage = 0;
+    for (const item of list) {
+      if (!item || typeof item !== 'object') continue;
+      let content = item.content;
+      if (typeof content === 'string') {
+        try {
+          content = JSON.parse(content);
+        } catch {
+          continue;
+        }
+      }
+      if (!content || typeof content !== 'object') continue;
+
+      const imgUrl = String(
+        pickFirst(content.pptimgurl, content.pptImgUrl, content.imgurl),
+      ).trim();
+      if (!imgUrl) continue;
+      const createdSec =
+        Number(pickFirst(item.created_sec, item.createdSec, content.created, 0)) || 0;
+      const itemId = item.id !== undefined && item.id !== null ? String(item.id) : '';
+      const timeImgKey = `${createdSec}|${imgUrl}`;
+      const idKey = itemId ? `id:${itemId}` : '';
+      if (seenFrameKeys.has(timeImgKey) || (idKey && seenFrameKeys.has(idKey))) {
         continue;
       }
-    }
-    if (!content || typeof content !== 'object') continue;
+      seenFrameKeys.add(timeImgKey);
+      if (idKey) seenFrameKeys.add(idKey);
 
-    const imgUrl = String(
-      pickFirst(content.pptimgurl, content.pptImgUrl, content.imgurl),
-    ).trim();
-    if (!imgUrl) continue;
-    const createdSec =
-      Number(pickFirst(item.created_sec, item.createdSec, content.created, 0)) || 0;
-    frames.push({
-      imgUrl,
-      thumbUrl: String(pickFirst(content.pptthumb, content.pptThumb)).trim(),
-      createdSec,
-      isKey: Boolean(content.is_key ?? content.isKey),
-    });
+      addedInPage += 1;
+      frames.push({
+        imgUrl,
+        thumbUrl: String(pickFirst(content.pptthumb, content.pptThumb)).trim(),
+        createdSec,
+        isKey: Boolean(content.is_key ?? content.isKey),
+      });
+    }
+
+    // Some Zhiyun endpoints ignore `page` and return the same deck repeatedly;
+    // stop as soon as a page yields zero unseen frames.
+    if (addedInPage === 0) break;
+    if (list.length < PPT_PAGE_SIZE) break;
+    if (frames.length >= PPT_MAX_PAGES * PPT_PAGE_SIZE) break;
   }
+
+  frames.sort((a, b) => a.createdSec - b.createdSec);
 
   const distinct = [];
   for (const frame of frames) {

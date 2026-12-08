@@ -9,6 +9,7 @@
 
 import {fetchWithJar} from './http-client.mjs';
 import {toShanghaiParts} from './zhiyun.mjs';
+import {cleanTeacherNames, normalizeSemesterLabel} from './matcher.mjs';
 
 const BASE = 'https://courses.zju.edu.cn';
 
@@ -78,25 +79,7 @@ export function stripHtml(value) {
 }
 
 function teacherNames(raw) {
-  const names = [];
-  const push = (value) => {
-    if (!value) return;
-    if (Array.isArray(value)) {
-      for (const item of value) push(item);
-      return;
-    }
-    if (typeof value === 'object') {
-      push(value.name ?? value.realname ?? value.display_name);
-      return;
-    }
-    const text = String(value).trim();
-    if (text) names.push(text);
-  };
-  push(raw.teachers);
-  push(raw.teacher);
-  push(raw.instructors);
-  push(raw.instructor_name);
-  return [...new Set(names)].join('、');
+  return cleanTeacherNames([raw.teachers, raw.teacher, raw.instructors, raw.instructor_name]);
 }
 
 function normalizeCourse(raw) {
@@ -109,9 +92,9 @@ function normalizeCourse(raw) {
     code: String(pickFirst(raw.course_code, raw.code, raw.courseCode)).trim(),
     name: String(pickFirst(raw.name, raw.title, raw.course_name)).trim(),
     teacher: teacherNames(raw),
-    semester: String(
-      pickFirst(raw.semester, raw.term_name, raw.term, raw.semester_name),
-    ).trim(),
+    semester: normalizeSemesterLabel(
+      raw.semester ?? raw.term_name ?? raw.term ?? raw.semester_name,
+    ),
     campus: String(pickFirst(raw.campus, raw.campus_name)).trim(),
     location: String(pickFirst(raw.location, raw.classroom, raw.room_name)).trim(),
     schedule: [],

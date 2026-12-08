@@ -112,6 +112,59 @@ const TOOLS = Object.freeze([
   }
 ]);
 
+function formatClock(sec) {
+  const total = Math.max(0, Math.floor(Number(sec) || 0));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const pad = (n) => String(n).padStart(2, '0');
+  return h > 0 ? `${pad(h)}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+}
+
+function sampleAsrForCopilot(lessonId, segments, maxChars = 3500) {
+  const entries = [];
+  for (let i = 0; i < segments.length; i += 1) {
+    const seg = segments[i];
+    if (!seg || typeof seg !== 'object') continue;
+    const text = String(seg.text ?? '').trim();
+    if (!text) continue;
+    entries.push({
+      citationId: `asr:${lessonId}:${i}`,
+      time: formatClock(seg.startSec),
+      text
+    });
+  }
+  if (!entries.length) return [];
+
+  const totalChars = entries.reduce((sum, item) => sum + item.text.length + 24, 0);
+  if (totalChars <= maxChars) return entries;
+
+  const picked = [];
+  const headCount = Math.min(6, entries.length);
+  let usedChars = 0;
+  const seen = new Set();
+  for (let i = 0; i < headCount; i += 1) {
+    picked.push(entries[i]);
+    seen.add(i);
+    usedChars += entries[i].text.length + 24;
+  }
+
+  const remaining = entries.length - headCount;
+  if (remaining > 0 && usedChars < maxChars) {
+    const approxSlots = Math.max(4, Math.floor((maxChars - usedChars) / 80));
+    const stride = Math.max(1, Math.floor(remaining / approxSlots));
+    for (let i = headCount; i < entries.length && usedChars < maxChars; i += stride) {
+      if (seen.has(i)) continue;
+      const item = entries[i];
+      if (usedChars + item.text.length + 24 > maxChars && picked.length >= headCount + 2) break;
+      picked.push(item);
+      seen.add(i);
+      usedChars += item.text.length + 24;
+    }
+  }
+  return picked;
+}
+
 function parseJsonValue(value, fallback) {
   if (value === null || value === undefined) return fallback;
   if (typeof value !== 'string') return value;
@@ -243,6 +296,28 @@ export function createStudyCopilot({
         const pending = db
           .prepare('SELECT COUNT(*) AS total FROM assignments WHERE course_id = ? AND completed = 0')
           .get(course.id);
+        const recentRows = db
+          .prepare(
+            `SELECT id, index_num, title, date, start_time, note_status, slides_json, asr_json
+             FROM lessons WHERE course_id = ?
+             ORDER BY CASE WHEN date = '' THEN 1 ELSE 0 END, date DESC, index_num DESC
+             LIMIT 6`
+          )
+          .all(course.id);
+        const recentLessons = recentRows.map((lesson) => {
+          const slides = parseJsonValue(lesson.slides_json, []);
+          const asr = parseJsonValue(lesson.asr_json, []);
+          return {
+            id: lesson.id,
+            indexNum: Number(lesson.index_num) || 0,
+            title: lesson.title || '',
+            date: lesson.date || '',
+            startTime: lesson.start_time || '',
+            noteStatus: lesson.note_status || 'none',
+            slideCount: Array.isArray(slides) ? slides.length : 0,
+            asrCount: Array.isArray(asr) ? asr.length : 0
+          };
+        });
         return {
           citationId: `course:${course.id}`,
           id: course.id,
@@ -250,7 +325,8 @@ export function createStudyCopilot({
           teacher: course.teacher || '',
           semester: course.semester || '',
           lessonCount: Number(lessons?.total) || 0,
-          pendingAssignments: Number(pending?.total) || 0
+          pendingAssignments: Number(pending?.total) || 0,
+          recentLessons
         };
       });
   }
@@ -310,6 +386,19 @@ export function createStudyCopilot({
       return { ok: false, error: '该课次不在当前会话的课程范围内' };
     }
     const notes = parseJsonValue(lesson.notes_json, {});
+    const slides = parseJsonValue(lesson.slides_json, []);
+    const asr = parseJsonValue(lesson.asr_json, []);
+    const slideCount = Array.isArray(slides) ? slides.length : 0;
+    const asrCount = Array.isArray(asr) ? asr.length : 0;
+    const summaryText = lesson.summary || '';
+    const detailedText = typeof notes.detailed === 'string' ? notes.detailed : '';
+    const examText = typeof notes.exam === 'string' ? notes.exam : '';
+    const outlineText = typeof notes.outline === 'string' ? notes.outline : '';
+    const asrExcerpt =
+      !summaryText && !detailedText && Array.isArray(asr) && asr.length
+        ? sampleAsrForCopilot(lesson.id, asr, 3500)
+        : [];
+
     return {
       citationId: `lesson:${lesson.id}`,
       lessonId: lesson.id,
@@ -324,11 +413,15 @@ export function createStudyCopilot({
       location: lesson.location || '',
       lecturer: lesson.lecturer || '',
       replayUrl: lesson.replay_url || '',
-      summary: lesson.summary || '',
+      noteStatus: lesson.note_status || 'none',
+      slideCount,
+      asrCount,
+      summary: summaryText,
       keyTakeaways: asArray(notes.keyTakeaways),
-      detailedNotes: typeof notes.detailed === 'string' ? notes.detailed : '',
-      examNotes: typeof notes.exam === 'string' ? notes.exam : '',
-      outline: typeof notes.outline === 'string' ? notes.outline : ''
+      detailedNotes: detailedText,
+      examNotes: examText,
+      outline: outlineText,
+      ...(asrExcerpt.length ? { asrExcerpt } : {})
     };
   }
 
@@ -549,40 +642,81 @@ export function createStudyCopilot({
     let finishReason = '';
     let stepsUsed = 0;
 
+    const runStep = async ({ msgs, tools }) => {
+      let stepText = '';
+      let sawDelta = false;
+      const onTextDelta = (delta) => {
+        const chunk = String(delta ?? '');
+        if (!chunk) return;
+        sawDelta = true;
+        stepText += chunk;
+        emitEvent({ type: 'text', text: chunk });
+      };
+
+      const request = {
+        messages: msgs.slice(),
+        system: systemPrompt,
+        tools,
+        maxTokens: model.maxTokens ?? 4096,
+        disableThinking: true,
+        signal: combinedSignal,
+        onTextDelta,
+        ...(fetchImpl ? { fetchImpl } : {})
+      };
+      // temperature 未配置时不要传 null，避免严格的上游接口报参数错误。
+      if (model.temperature !== null && model.temperature !== undefined) request.temperature = model.temperature;
+      const result = await stream(model, request);
+
+      if (!sawDelta && result && typeof result.content === 'string' && result.content) onTextDelta(result.content);
+      if (result?.usage) usage = result.usage;
+      if (result?.finishReason) finishReason = String(result.finishReason);
+      return { stepText, result };
+    };
+
     try {
       emitEvent({ type: 'status', text: '正在理解你的问题…' });
       for (let step = 0; step < stepLimit; step += 1) {
         stepsUsed = step + 1;
-        let stepText = '';
-        let sawDelta = false;
-        const onTextDelta = (delta) => {
-          const chunk = String(delta ?? '');
-          if (!chunk) return;
-          sawDelta = true;
-          stepText += chunk;
-          emitEvent({ type: 'text', text: chunk });
-        };
+        const isForcedSynthesisStep = step === stepLimit - 1 && step > 0;
+        const msgsForStep = isForcedSynthesisStep
+          ? [
+              ...llmMessages,
+              {
+                role: 'user',
+                content:
+                  '请直接根据以上工具返回的真实资料给出清晰回答并附上 cite:// 引用；如未查到相关记录，请明确说明并列出已查询的范围。'
+              }
+            ]
+          : llmMessages;
 
-        const request = {
-          messages: llmMessages.slice(),
-          system: systemPrompt,
-          tools: TOOLS,
-          maxTokens: model.maxTokens ?? 4096,
-          signal: combinedSignal,
-          onTextDelta,
-          ...(fetchImpl ? { fetchImpl } : {})
-        };
-        // temperature 未配置时不要传 null，避免严格的上游接口报参数错误。
-        if (model.temperature !== null && model.temperature !== undefined) request.temperature = model.temperature;
-        const result = await stream(model, request);
-
-        if (!sawDelta && result && typeof result.content === 'string' && result.content) onTextDelta(result.content);
-        if (result?.usage) usage = result.usage;
-        if (result?.finishReason) finishReason = String(result.finishReason);
+        const { stepText, result } = await runStep({
+          msgs: msgsForStep,
+          tools: isForcedSynthesisStep ? undefined : TOOLS
+        });
 
         const toolCalls = normalizeToolCalls(result?.toolCalls);
         if (!toolCalls.length) {
-          answer = stepText;
+          if (stepText.trim()) {
+            answer = stepText;
+            break;
+          }
+          // Model returned neither text nor valid tool calls (e.g. empty tool name):
+          // run one final synthesis pass without tool definitions so the user gets an answer.
+          if (llmMessages.length > history.length || step > 0) {
+            emitEvent({ type: 'status', text: '正在整理最终回答…' });
+            const synth = await runStep({
+              msgs: [
+                ...llmMessages,
+                {
+                  role: 'user',
+                  content:
+                    '请直接根据以上工具返回的真实资料给出清晰回答并附上 cite:// 引用；如未查到相关记录，请明确说明并列出已查询的范围。'
+                }
+              ],
+              tools: undefined
+            });
+            answer = synth.stepText;
+          }
           break;
         }
 
@@ -613,11 +747,14 @@ export function createStudyCopilot({
       }
 
       if (!answer.trim()) {
-        answer =
-          stepsUsed >= stepLimit
-            ? '连续检索已达到上限，请把问题拆得更具体一些（例如指定课程或课次）后再试。'
-            : '这次没有生成有效回答，请重试。';
-        emitEvent({ type: 'text', text: answer });
+        if (stepsUsed >= stepLimit) {
+          answer = '连续检索已达到上限，请把问题拆得更具体一些（例如指定课程或课次）后再试。';
+          emitEvent({ type: 'text', text: answer });
+        } else {
+          const message = `模型未返回有效回答（steps=${stepsUsed}, finishReason=${finishReason || 'unknown'}），请重试或检查模型设置。`;
+          emitEvent({ type: 'error', message });
+          return { ok: false, content: '', citations: [], steps: stepsUsed, finishReason, error: message };
+        }
       }
 
       emitEvent({ type: 'status', text: '正在核对引用…' });

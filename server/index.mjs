@@ -226,6 +226,11 @@ export function createStaticHandler({ webDir = WEB_DIR } = {}) {
     } catch {
       stat = null;
     }
+    if (!stat && pathname === '/favicon.ico') {
+      res.writeHead(204, { 'Cache-Control': 'public, max-age=86400' });
+      res.end();
+      return true;
+    }
     if (stat?.isDirectory()) {
       target = path.join(target, 'index.html');
       try {

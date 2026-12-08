@@ -1026,3 +1026,123 @@ describe('exportToObsidianVault', () => {
     }
   });
 });
+
+describe('StudyCopilot 真实数据回退与工具回归', () => {
+  test('list_my_courses 返回 recentLessons，get_lesson_notes 为未生成笔记课次返回 asrExcerpt，空工具触发收尾禁用思考直答', async () => {
+    const { db } = makeDatabase();
+    db.prepare(`INSERT INTO courses(
+      id,name,code,teacher,semester,campus,location,credits,color,source_ids,
+      schedule_json,rules_json,source_locked,is_demo,last_synced_at,updated_at
+    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+      'c-real', '现代软件工程', 'SE101', '张老师', '2026-2027 秋冬', '玉泉', '曹楼-101', 2, '#1D5BBF', '{}',
+      '[]', '{}', 0, 0, FIXED_TIME, FIXED_TIME
+    );
+    db.prepare(`INSERT INTO lessons(
+      id,course_id,index_num,title,date,start_time,end_time,location,lecturer,
+      zhiyun_course_id,zhiyun_sub_id,replay_url,asr_status,ppt_status,note_status,
+      summary,notes_json,slides_json,asr_json,updated_at
+    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+      'l-real-1', 'c-real', 1, '第 1 讲 需求分析', '2026-10-18', '18:30', '20:55', '曹楼-101', '张老师',
+      'zc-real', 'zs-real', '', 'ready', 'none', 'none',
+      '', '{}', '[]',
+      JSON.stringify([
+        { startSec: 120, endSec: 180, text: '今天主要讨论需求获取与用例建模，注意区分功能需求和非功能需求。' },
+        { startSec: 600, endSec: 660, text: '下周请提交第一阶段需求规格说明书草案。' }
+      ]),
+      FIXED_TIME
+    );
+
+    const knowledgeIndex = createKnowledgeIndex(db);
+    knowledgeIndex.rebuild();
+
+    const calls = [];
+    let step = 0;
+    const streamFn = async (_model, options) => {
+      calls.push({
+        tools: options.tools,
+        disableThinking: options.disableThinking,
+        messages: options.messages
+      });
+      step += 1;
+      if (step === 1) {
+        return {
+          content: '',
+          toolCalls: [{ id: 'tc1', name: 'list_my_courses', arguments: '{}' }],
+          finishReason: 'tool_calls',
+          usage: { inputTokens: 10, outputTokens: 5 }
+        };
+      }
+      if (step === 2) {
+        return {
+          content: '',
+          toolCalls: [{ id: 'tc2', name: 'get_lesson_notes', arguments: JSON.stringify({ lessonId: 'l-real-1' }) }],
+          finishReason: 'tool_calls',
+          usage: { inputTokens: 20, outputTokens: 5 }
+        };
+      }
+      if (step === 3) {
+        return {
+          content: '',
+          toolCalls: [{ id: 'tc3', name: '', arguments: '{}' }],
+          finishReason: 'stop',
+          usage: { inputTokens: 10, outputTokens: 1 }
+        };
+      }
+      const reply = '本讲主要围绕需求获取与用例建模展开。[需求分析字幕](cite://asr:l-real-1:0)';
+      options?.onTextDelta?.(reply);
+      return {
+        content: reply,
+        toolCalls: [],
+        finishReason: 'stop',
+        usage: { inputTokens: 30, outputTokens: 20 }
+      };
+    };
+
+    const copilot = createStudyCopilot({
+      db,
+      llmModel: {
+        id: 'm-test',
+        name: 'Test',
+        protocol: 'openai',
+        baseUrl: 'https://llm.example.test',
+        model: 'gpt-test',
+        apiKey: 'sk-test',
+        maxTokens: 4096,
+        temperature: 0.2
+      },
+      knowledgeIndex,
+      streamFn
+    });
+
+    const events = [];
+    await copilot.ask({
+      messages: [{ role: 'user', content: '现代软件工程最近一讲讲了什么？' }],
+      sessionId: 'reg-real',
+      emit: (ev) => events.push(ev)
+    });
+
+    const done = events.find((e) => e.type === 'done');
+    assert.ok(done && done.ok, JSON.stringify(events));
+    assert.match(done.content, /需求获取与用例建模/);
+    assert.ok(done.citations.some((c) => c.id === 'asr:l-real-1:0'));
+
+    const listToolMsg = calls[1].messages.find((m) => m.role === 'tool' && m.tool_call_id === 'tc1');
+    const listData = JSON.parse(listToolMsg.content);
+    const courseItem = listData.courses.find((c) => c.id === 'c-real');
+    assert.ok(Array.isArray(courseItem.recentLessons) && courseItem.recentLessons.length === 1);
+    assert.equal(courseItem.recentLessons[0].id, 'l-real-1');
+    assert.equal(courseItem.recentLessons[0].asrCount, 2);
+
+    const lessonToolMsg = calls[2].messages.find((m) => m.role === 'tool' && m.tool_call_id === 'tc2');
+    const lessonData = JSON.parse(lessonToolMsg.content);
+    assert.equal(lessonData.noteStatus, 'none');
+    assert.equal(lessonData.asrCount, 2);
+    assert.ok(Array.isArray(lessonData.asrExcerpt) && lessonData.asrExcerpt.length >= 2);
+    assert.ok(lessonData.asrExcerpt.some((item) => item.citationId === 'asr:l-real-1:0'));
+
+    // 空 tool_calls name 后触发收尾步：禁用思考 + 不带 tools 直答
+    assert.equal(calls.length, 4);
+    assert.equal(calls[3].tools, undefined);
+    assert.equal(calls[3].disableThinking, true);
+  });
+});

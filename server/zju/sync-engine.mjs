@@ -26,8 +26,107 @@ import {
   fetchZhiyunMonthLessons,
 } from './zhiyun.mjs';
 import {fetchCoursesData} from './courses.mjs';
-import {matchAndMergeCourses} from './matcher.mjs';
+import {cleanTeacherNames, matchAndMergeCourses} from './matcher.mjs';
 import {createSettingsStore} from '../db.mjs';
+
+function hhmmToMinutes(hhmm) {
+  const m = String(hhmm || '').match(/^(\d{1,2}):(\d{2})/);
+  if (!m) return null;
+  return Number(m[1]) * 60 + Number(m[2]);
+}
+
+function isoWeekday(dateStr) {
+  const m = String(dateStr || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return 0;
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  const day = d.getUTCDay();
+  return day === 0 ? 7 : day;
+}
+
+function compactRoom(value) {
+  return String(value || '')
+    .replace(/[\s\-_（）()]+/g, '')
+    .replace(/(紫金港|玉泉|西溪|华家池|之江|舟山|海宁|校区)/g, '')
+    .toLowerCase();
+}
+
+function roomsOverlap(a, b) {
+  const left = compactRoom(a);
+  const right = compactRoom(b);
+  if (left.length < 2 || right.length < 2) return false;
+  return left.includes(right) || right.includes(left);
+}
+
+function teacherSetsOverlap(a, b) {
+  const tokensOf = (v) =>
+    cleanTeacherNames(v)
+      .split('、')
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 2);
+  const left = new Set(tokensOf(a));
+  if (!left.size) return false;
+  return tokensOf(b).some((t) => left.has(t));
+}
+
+function hasOverlappingDates(candidateEntries) {
+  const seenDates = new Set();
+  for (const {detail} of candidateEntries) {
+    const courseDates = new Set(
+      detail.map((l) => String(l.date || '').trim()).filter(Boolean),
+    );
+    for (const d of courseDates) {
+      if (seenDates.has(d)) return true;
+    }
+    for (const d of courseDates) seenDates.add(d);
+  }
+  return false;
+}
+
+function scoreZhiyunCandidate(candidate, detail, canonicalRow) {
+  if (!detail.length) return 0;
+  const schedule = parseJsonColumn(canonicalRow?.schedule_json, []);
+  const canonicalRooms = [
+    canonicalRow?.location,
+    ...(Array.isArray(schedule) ? schedule.map((s) => s?.room) : []),
+  ].filter(Boolean);
+  const canonicalTeacher = canonicalRow?.teacher || '';
+
+  let total = 0;
+  for (const lesson of detail) {
+    let score = 0;
+    const dow = isoWeekday(lesson.date);
+    const lMin = hhmmToMinutes(lesson.startTime);
+
+    if (Array.isArray(schedule) && schedule.length) {
+      if (dow && schedule.some((s) => Number(s?.dayOfWeek) === dow)) {
+        score += 2;
+      }
+      if (
+        lMin !== null &&
+        schedule.some((s) => {
+          const sMin = hhmmToMinutes(s?.startTime);
+          return sMin !== null && Math.abs(lMin - sMin) <= 65;
+        })
+      ) {
+        score += 4;
+      }
+    }
+
+    const lessonLoc = lesson.location || candidate.location || '';
+    if (lessonLoc && canonicalRooms.some((room) => roomsOverlap(lessonLoc, room))) {
+      score += 3;
+    }
+
+    const lessonLecturer = lesson.lecturer || candidate.teacher || '';
+    if (canonicalTeacher && teacherSetsOverlap(lessonLecturer, canonicalTeacher)) {
+      score += 2;
+    }
+
+    total += score;
+  }
+
+  return total / detail.length;
+}
 
 function parseJsonColumn(value, fallback) {
   if (value === undefined || value === null || value === '') return fallback;
@@ -660,58 +759,124 @@ export function createSyncEngine({
             }
             stats.zhiyunCourses = (monthly.courses || []).length;
 
-            const lessonKeys = new Set();
-            const totalCourses = Math.max(1, (monthly.courses || []).length);
-            let courseIndex = 0;
-
+            const byCanonical = new Map();
+            const unmappedCourses = [];
             for (const course of monthly.courses || []) {
               const canonicalId =
                 aliases.get(`zhiyun:${course.sourceId}`) ||
                 lookupCourseId('zhiyun', String(course.sourceId));
-              courseIndex += 1;
-              const percent = Math.min(92, 60 + Math.round((courseIndex / totalCourses) * 30));
-              progress('zhiyun', percent, `同步课次：${course.name || course.sourceId}`);
-
-              let detail = [];
-              try {
-                detail = await fetchZhiyunCourseDetail(jar, {
-                  bearer: auth.bearer,
-                  courseId: course.sourceId,
-                  account: auth.account,
-                  fetchImpl,
-                });
-              } catch {
-                detail = [];
+              if (!canonicalId) {
+                unmappedCourses.push(course);
+                continue;
               }
-              if (!detail.length) {
-                detail = (monthly.lessons || []).filter(
-                  (lesson) => lesson.zhiyunCourseId === course.sourceId,
-                );
-              }
-              if (!canonicalId) continue;
+              if (!byCanonical.has(canonicalId)) byCanonical.set(canonicalId, []);
+              byCanonical.get(canonicalId).push(course);
+            }
 
-              const todayShanghai = new Intl.DateTimeFormat('en-CA', {
-                timeZone: 'Asia/Shanghai',
-                year: 'numeric',
-                month: '2-digit',
-                day: '2-digit',
-              }).format(new Date());
+            const lessonKeys = new Set();
+            const totalGroups = Math.max(1, byCanonical.size);
+            let groupIndex = 0;
+            const todayShanghai = new Intl.DateTimeFormat('en-CA', {
+              timeZone: 'Asia/Shanghai',
+              year: 'numeric',
+              month: '2-digit',
+              day: '2-digit',
+            }).format(new Date());
+
+            for (const [canonicalId, groupCourses] of byCanonical.entries()) {
+              groupIndex += 1;
+              const labelCourse = groupCourses[0];
+              const percent = Math.min(92, 60 + Math.round((groupIndex / totalGroups) * 30));
+              progress('zhiyun', percent, `同步课次：${labelCourse.name || labelCourse.sourceId}`);
+
+              const candidateEntries = [];
+              for (const course of groupCourses) {
+                let detail = [];
+                try {
+                  detail = await fetchZhiyunCourseDetail(jar, {
+                    bearer: auth.bearer,
+                    courseId: course.sourceId,
+                    account: auth.account,
+                    fetchImpl,
+                  });
+                } catch {
+                  detail = [];
+                }
+                if (!detail.length) {
+                  detail = (monthly.lessons || []).filter(
+                    (lesson) => lesson.zhiyunCourseId === course.sourceId,
+                  );
+                }
+                candidateEntries.push({course, detail});
+              }
+
+              let selectedEntries = candidateEntries;
+              if (candidateEntries.length > 1 && hasOverlappingDates(candidateEntries)) {
+                const canonicalRow = db
+                  .prepare('SELECT * FROM courses WHERE id = ?')
+                  .get(canonicalId);
+                let best = candidateEntries[0];
+                let bestScore = -1;
+                for (const entry of candidateEntries) {
+                  const score = scoreZhiyunCandidate(entry.course, entry.detail, canonicalRow);
+                  if (score > bestScore) {
+                    bestScore = score;
+                    best = entry;
+                  }
+                }
+                selectedEntries = [best];
+
+                // Record the winning Zhiyun section on the course and prune
+                // non-ready orphan lessons belonging to parallel sections.
+                const winningZcid = String(best.course.sourceId || '');
+                if (canonicalRow && winningZcid) {
+                  const ids = parseJsonColumn(canonicalRow.source_ids, {});
+                  if (ids.zhiyun !== winningZcid) {
+                    ids.zhiyun = winningZcid;
+                    db.prepare('UPDATE courses SET source_ids = ?, updated_at = ? WHERE id = ?').run(
+                      JSON.stringify(ids),
+                      new Date().toISOString(),
+                      canonicalId,
+                    );
+                  }
+                  const removed = db
+                    .prepare(
+                      `DELETE FROM lessons
+                       WHERE course_id = ? AND zhiyun_course_id != '' AND zhiyun_course_id != ?
+                         AND COALESCE(note_status, 'none') != 'ready'`,
+                    )
+                    .run(canonicalId, winningZcid);
+                  if (removed?.changes > 0) {
+                    const remaining = db
+                      .prepare(
+                        `SELECT id FROM lessons WHERE course_id = ?
+                         ORDER BY CASE WHEN date = '' THEN 1 ELSE 0 END, date, start_time, index_num`,
+                      )
+                      .all(canonicalId);
+                    remaining.forEach((row, idx) => {
+                      db.prepare('UPDATE lessons SET index_num = ? WHERE id = ?').run(idx + 1, row.id);
+                    });
+                  }
+                }
+              }
 
               const mediaQueue = [];
-              for (const lesson of detail) {
-                const key = `${canonicalId}|${lesson.zhiyunSubId || `${lesson.date}|${lesson.title}`}`;
-                if (lessonKeys.has(key)) continue;
-                lessonKeys.add(key);
+              for (const {detail} of selectedEntries) {
+                for (const lesson of detail) {
+                  const key = `${canonicalId}|${lesson.zhiyunSubId || `${lesson.date}|${lesson.title}`}`;
+                  if (lessonKeys.has(key)) continue;
+                  lessonKeys.add(key);
 
-                const saved = upsertLesson(canonicalId, lesson);
-                stats.lessons += 1;
+                  const saved = upsertLesson(canonicalId, lesson);
+                  stats.lessons += 1;
 
-                const isFuture =
-                  Boolean(lesson.date) && /^\d{4}-\d{2}-\d{2}$/.test(lesson.date) && lesson.date > todayShanghai;
-                if (lesson.zhiyunSubId && !isFuture) {
-                  mediaQueue.push({lessonId: saved.id, lesson});
-                } else {
-                  await afterLessonSynced(saved.id);
+                  const isFuture =
+                    Boolean(lesson.date) && /^\d{4}-\d{2}-\d{2}$/.test(lesson.date) && lesson.date > todayShanghai;
+                  if (lesson.zhiyunSubId && !isFuture) {
+                    mediaQueue.push({lessonId: saved.id, lesson});
+                  } else {
+                    await afterLessonSynced(saved.id);
+                  }
                 }
               }
 
@@ -736,6 +901,7 @@ export function createSyncEngine({
                 );
               }
             }
+            void unmappedCourses;
           }
         } catch (err) {
           warnings.push(`智云课堂同步失败：${errorMessage(err)}`);

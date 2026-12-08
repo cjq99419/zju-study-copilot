@@ -432,3 +432,48 @@ test('disabled explicit bindings fall through to the next enabled model',t=>{
  store.upsertModel({id:disabled.id,name:'A disabled',protocol:'openai',baseUrl:'https://a.example.com/v1',model:'a-model',apiKey:'',enabled:true});
  assert.equal(store.resolveForRole('align').id,disabled.id);
 });
+
+test('OpenAI and Anthropic builders normalize OpenAI-nested function tool_calls and stream disableThinking',async()=>{
+ const messages=[
+  {role:'user',content:'查一下课程'},
+  {
+   role:'assistant',
+   content:'',
+   tool_calls:[{id:'call_nested',type:'function',function:{name:'list_my_courses',arguments:'{"includeDemo":false}'}}]
+  },
+  {role:'tool',tool_call_id:'call_nested',content:'{"courses":[]}'}
+ ];
+ const tools=[{name:'list_my_courses',description:'list courses',parameters:{type:'object',properties:{}}}];
+
+ const openaiCapture=captureFetch(()=>jsonResponse({choices:[{message:{content:'ok'},finish_reason:'stop'}]}));
+ await chatCompletion(openAiProvider,{messages,tools,fetchImpl:openaiCapture.fetchImpl});
+ assert.deepEqual(openaiCapture.calls[0].body.messages[1].tool_calls,[{
+  id:'call_nested',
+  type:'function',
+  function:{name:'list_my_courses',arguments:'{"includeDemo":false}'}
+ }]);
+
+ const anthCapture=captureFetch(()=>jsonResponse({
+  content:[{type:'text',text:'ok'}],
+  stop_reason:'end_turn',
+  usage:{input_tokens:5,output_tokens:2}
+ }));
+ await chatCompletion(anthropicProvider,{messages,tools,fetchImpl:anthCapture.fetchImpl});
+ assert.deepEqual(anthCapture.calls[0].body.messages[1],{
+  role:'assistant',
+  content:[{type:'tool_use',id:'call_nested',name:'list_my_courses',input:{includeDemo:false}}]
+ });
+
+ const streamCapture=captureFetch(()=>sseResponse([
+  'data: {"choices":[{"delta":{"content":"done"},"finish_reason":"stop"}]}\n\n',
+  'data: [DONE]\n\n'
+ ]));
+ const deepseekStreamProvider={...openAiProvider,baseUrl:'https://api.deepseek.com',model:'deepseek-chat'};
+ const res=await streamChatCompletion(deepseekStreamProvider,{
+  messages:[{role:'user',content:'hi'}],
+  disableThinking:true,
+  fetchImpl:streamCapture.fetchImpl
+ });
+ assert.equal(res.content,'done');
+ assert.deepEqual(streamCapture.calls[0].body.thinking,{type:'disabled'});
+});
