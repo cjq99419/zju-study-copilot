@@ -1459,49 +1459,33 @@
     return [...out].sort((a, b) => a - b);
   };
 
-  const inferTermStartMonday = () => {
-    const votes = new Map();
-    for (const detail of state.details.values()) {
-      const course = detail.course;
-      if (!course) continue;
-      const schedule = asArray(pick(course, "schedule"));
-      const lessons = asArray(detail.lessons).filter((l) => parseIsoDate(l.date));
-      if (!schedule.length || !lessons.length) continue;
-      for (const slot of schedule) {
-        const dow = Number(pick(slot, "dayOfWeek", "day_of_week"));
-        const weeks = parseSlotWeeks(pick(slot, "weeks"));
-        if (!dow || !weeks.length) continue;
-        const matchingDates = lessons
-          .map((l) => parseIsoDate(l.date))
-          .filter((d) => d && weekdayIndex(d) + 1 === dow)
-          .sort((a, b) => a.getTime() - b.getTime());
-        if (!matchingDates.length) continue;
-        const earliest = matchingDates[0];
-        const mondayOfEarliest = addDays(earliest, -weekdayIndex(earliest));
-        const candidateStart = addDays(mondayOfEarliest, -(weeks[0] - 1) * 7);
-        const key = isoOf(candidateStart);
-        votes.set(key, (votes.get(key) || 0) + matchingDates.length);
-      }
+  const resolveOfficialTermForWeek = (weekMonday) => {
+    const cal = state.settings && state.settings.academicCalendar;
+    const terms = asArray(cal && cal.terms).filter((t) => t && parseIsoDate(t.startDate));
+    if (!terms.length && cal && cal.currentTerm && parseIsoDate(cal.currentTerm.startDate)) {
+      terms.push(cal.currentTerm);
     }
-    let bestKey = "";
-    let bestCount = 0;
-    for (const [key, count] of votes.entries()) {
-      if (count > bestCount) {
-        bestCount = count;
-        bestKey = key;
-      }
-    }
-    return bestKey ? parseIsoDate(bestKey) : null;
+    if (!terms.length) return { term: null, weekNumber: null };
+
+    const weekStartIso = isoOf(weekMonday);
+    const weekEndIso = isoOf(addDays(weekMonday, 6));
+    const matched =
+      terms.find((t) => t.startDate <= weekEndIso && (!t.endDate || t.endDate >= weekStartIso)) ||
+      (cal && cal.currentTerm && parseIsoDate(cal.currentTerm.startDate) ? cal.currentTerm : terms[terms.length - 1]);
+    if (!matched) return { term: null, weekNumber: null };
+
+    const rawStart = parseIsoDate(matched.startDate);
+    if (!rawStart) return { term: null, weekNumber: null };
+    const termStartMonday = addDays(rawStart, -weekdayIndex(rawStart));
+    const weekNumber = Math.round((weekMonday.getTime() - termStartMonday.getTime()) / (7 * 86400000)) + 1;
+    return { term: matched, weekNumber };
   };
 
   const buildWeekEvents = (periods = PERIODS) => {
     const start = weekStart(state.weekOffset);
     const days = Array.from({ length: 7 }, (_, index) => addDays(start, index));
     const dayIsos = days.map(isoOf);
-    const termStart = inferTermStartMonday();
-    const weekNumber = termStart
-      ? Math.round((start.getTime() - termStart.getTime()) / (7 * 86400000)) + 1
-      : null;
+    const { term: officialTerm, weekNumber } = resolveOfficialTermForWeek(start);
     const cells = new Map();
     const pushCell = (dayIdx, period, event) => {
       const key = `${dayIdx}|${period}`;
@@ -1556,10 +1540,18 @@
         });
       }
     }
-    return { start, days, cells, weekNumber };
+    return { start, days, cells, weekNumber, officialTerm };
   };
 
   const effectivePeriods = () => {
+    const officialList = asArray(
+      state.settings &&
+        state.settings.academicCalendar &&
+        state.settings.academicCalendar.currentTerm &&
+        state.settings.academicCalendar.currentTerm.periods
+    ).filter((p) => p && p.n >= 1 && p.n <= 14 && p.start && p.end);
+    const basePeriods = officialList.length >= 10 ? officialList : PERIODS;
+
     let isEngineerCampus = false;
     let usesEarlyEvening = false;
     for (const course of state.courses) {
@@ -1596,7 +1588,7 @@
     }
     if (!isEngineerCampus && !usesEarlyEvening) {
       return {
-        periods: PERIODS,
+        periods: basePeriods,
         profileLabel: "浙大标准作息（晚间 18:50–22:05）",
         isEngineerCampus: false
       };
@@ -1608,7 +1600,7 @@
       14: { start: "20:30", end: "21:15" }
     };
     return {
-      periods: PERIODS.map((p) => (earlyEvening[p.n] ? { n: p.n, ...earlyEvening[p.n] } : p)),
+      periods: basePeriods.map((p) => (earlyEvening[p.n] ? { n: p.n, ...earlyEvening[p.n] } : p)),
       profileLabel: "工程师学院作息（晚间 18:00–21:15）",
       isEngineerCampus: true
     };
@@ -1616,11 +1608,12 @@
 
   const renderSchedule = () => {
     const { periods, profileLabel } = effectivePeriods();
-    const { start, days, cells, weekNumber } = buildWeekEvents(periods);
+    const { start, days, cells, weekNumber, officialTerm } = buildWeekEvents(periods);
+    const totalWeeks = Number(officialTerm && officialTerm.totalWeeks) || 30;
     const monthLabel = `${start.getFullYear()}-${pad2(start.getMonth() + 1)}-${pad2(start.getDate())} ~ ${(() => {
       const end = addDays(start, 6);
       return `${pad2(end.getMonth() + 1)}-${pad2(end.getDate())}`;
-    })()}${weekNumber !== null && weekNumber >= 1 && weekNumber <= 30 ? ` · 第 ${weekNumber} 周` : ""}`;
+    })()}${weekNumber !== null && weekNumber >= 1 && weekNumber <= totalWeeks ? ` · 第 ${weekNumber} 周` : ""}`;
     const dayNames = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
     const today = todayIso();
 
@@ -1790,7 +1783,11 @@
           <h1 class="page-title">课表与日程</h1>
           <p class="page-subtitle">课表来自 ${
             state.settings.identityType === "zdbk" ? "本科教务系统 (zdbk)" : "研究生教务系统 (yjsy)"
-          } · 当前已自动匹配「${esc(profileLabel)}」</p>
+          }${
+            officialTerm && officialTerm.startDate
+              ? ` · 官方教学周历第 1 周起自 ${esc(officialTerm.startDate)}（共 ${esc(officialTerm.totalWeeks || 18)} 周）`
+              : ""
+          } · ${esc(profileLabel)}</p>
         </div>
         <div class="toolbar-group">
           <button type="button" class="btn btn-secondary btn-sm" data-refresh-schedule>${ICONS.refresh} 刷新教务课表</button>

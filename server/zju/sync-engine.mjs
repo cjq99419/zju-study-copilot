@@ -15,7 +15,7 @@
 import {randomUUID} from 'node:crypto';
 import {CookieJar, redactSecrets} from './http-client.mjs';
 import {ensureZjuamSession, loginZjuam} from './zjuam.mjs';
-import {authenticateYjsy, fetchYjsyTimetable} from './yjsy.mjs';
+import {authenticateYjsy, fetchYjsyCalendar, fetchYjsyTimetable} from './yjsy.mjs';
 import {fetchZdbkTimetable} from './zdbk.mjs';
 import {
   authenticateZhiyun,
@@ -695,6 +695,14 @@ export function createSyncEngine({
             incoming = Array.isArray(timetable)
               ? timetable
               : timetable.courses || [];
+            const calendar = await fetchYjsyCalendar(jar, {
+              academicYear: settings.academicYear,
+              token: auth.token,
+              fetchImpl,
+            }).catch(() => null);
+            if (calendar && Array.isArray(calendar.terms) && calendar.terms.length) {
+              settingsStore.update({academicCalendar: calendar});
+            }
           }
 
           if (incoming.length) {

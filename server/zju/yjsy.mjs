@@ -179,6 +179,114 @@ function periodTime(period, campusOrLocation = '') {
   return entry ? entry : {start: '', end: ''};
 }
 
+function formatNumericClock(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return '';
+  const hh = Math.floor(num / 100);
+  const mm = num % 100;
+  if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return '';
+  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+}
+
+/**
+ * Fetch the official ZJU graduate teaching calendar (`getJxrlByXnxq`), which
+ * provides the authoritative Week 1 start date (`kssj`), term end date (`jssj`),
+ * second half-term start (`xdkssj` / `xdxjKszc`), total weeks (`zcs`), and
+ * official period clock (`sysJxrlSjdList`).
+ */
+export async function fetchYjsyCalendar(
+  jar,
+  {academicYear = new Date().getFullYear(), token, fetchImpl = fetch} = {},
+) {
+  const year = Number(academicYear) || new Date().getFullYear();
+  const pairs = [
+    [year, '12'],
+    [year, '11'],
+    [year - 1, '11'],
+  ];
+  const terms = [];
+  const seen = new Set();
+
+  for (const [xn, xq] of pairs) {
+    const key = `${xn}-${xq}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const url = `${YJSY_BASE}/dataapi/system/sysJxrlXqsj/getJxrlByXnxq?xn=${encodeURIComponent(xn)}&xq=${encodeURIComponent(xq)}`;
+    let res;
+    try {
+      ({res} = await fetchWithJar(jar, url, {
+        fetchImpl,
+        headers: token ? {'X-Access-Token': String(token)} : {},
+      }));
+    } catch {
+      continue;
+    }
+    if (!res || !res.ok) continue;
+
+    const payload = await readJson(res);
+    const row = payload?.result;
+    const startDate = String(row?.kssj || '').trim().slice(0, 10);
+    if (!row || !/^\d{4}-\d{2}-\d{2}$/.test(startDate)) continue;
+
+    const endDate = String(row.jssj || '').trim().slice(0, 10);
+    const secondHalfStartDate = String(row.xdkssj || '').trim().slice(0, 10);
+    const periods = Array.isArray(row.sysJxrlSjdList)
+      ? row.sysJxrlSjdList
+          .map((item) => ({
+            n: Number(item?.jc),
+            start: formatNumericClock(item?.kssj),
+            end: formatNumericClock(item?.jssj),
+          }))
+          .filter((p) => Number.isInteger(p.n) && p.n >= 1 && p.n <= 15 && p.start && p.end)
+          .sort((a, b) => a.n - b.n)
+      : [];
+
+    const rowYear = Number(row.xn) || xn;
+    const semCode = String(row.xq || xq);
+    terms.push({
+      academicYear: rowYear,
+      semesterCode: semCode,
+      semesterLabel:
+        semCode === '12'
+          ? `${rowYear}-${rowYear + 1} 秋冬`
+          : `${rowYear}-${rowYear + 1} 春夏`,
+      startDate,
+      endDate: /^\d{4}-\d{2}-\d{2}$/.test(endDate) ? endDate : '',
+      secondHalfStartDate: /^\d{4}-\d{2}-\d{2}$/.test(secondHalfStartDate)
+        ? secondHalfStartDate
+        : '',
+      secondHalfStartWeek: Number(row.xdxjKszc) || 9,
+      totalWeeks: Number(row.zcs) || 18,
+      teachingWeeks: Number(row.pkzcs) || 16,
+      examWeeks: Number(row.kszs) || 2,
+      periods,
+    });
+  }
+
+  terms.sort((a, b) => a.startDate.localeCompare(b.startDate));
+  const todayShanghai = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+
+  const currentTerm =
+    terms.find(
+      (t) => t.startDate <= todayShanghai && (!t.endDate || todayShanghai <= t.endDate),
+    ) ||
+    terms[terms.length - 1] ||
+    null;
+
+  return {
+    source: 'yjsy',
+    fetchedAt: new Date().toISOString(),
+    terms,
+    currentTerm,
+  };
+}
+
 function oddEvenLabel(dsz, dszMc) {
   const label = String(dszMc || '').trim();
   if (label) return label;

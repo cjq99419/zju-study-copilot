@@ -13,6 +13,7 @@ export const DEFAULT_APP_SETTINGS=Object.freeze({
  obsidianDir:'',
  theme:'light', // 'light' | 'eyecare' | 'dark'
  academicYear:new Date().getFullYear(),
+ academicCalendar:null,
  onboardingCompleted:false,
  demoMode:false
 });

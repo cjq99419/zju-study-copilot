@@ -24,6 +24,7 @@ import {
 import {
   ZJU_PERIOD_TIMES,
   authenticateYjsy,
+  fetchYjsyCalendar,
   fetchYjsyTimetable,
 } from '../server/zju/yjsy.mjs';
 import {fetchZdbkTimetable, parseSelectedOption} from '../server/zju/zdbk.mjs';
@@ -2604,5 +2605,52 @@ describe('data normalization, PPT cross-page dedupe & parallel section disambigu
     assert.equal(eng.schedule[0].endTime, '21:15');
     assert.equal(zjg.schedule[0].startTime, '18:50');
     assert.equal(zjg.schedule[0].endTime, '22:05');
+  });
+
+  it('fetches official ZJU teaching calendar (getJxrlByXnxq) and persists it in settings', async () => {
+    const fetchImpl = routedFetch([
+      [
+        (url) => url.includes('/system/sysJxrlXqsj/getJxrlByXnxq') && url.includes('xn=2026&xq=12'),
+        response({
+          json: {
+            success: true,
+            code: 200,
+            result: {
+              xn: '2026',
+              xq: '12',
+              kssj: '2026-09-14',
+              jssj: '2027-01-15',
+              xdkssj: '2026-11-09',
+              zcs: 18,
+              pkzcs: 16,
+              kszs: 2,
+              xdxjKszc: 9,
+              sysJxrlSjdList: [
+                {jc: 1, kssj: 800, jssj: 845},
+                {jc: 2, kssj: 850, jssj: 935},
+                {jc: 11, kssj: 1850, jssj: 1935},
+              ],
+            },
+          },
+        }),
+      ],
+      [
+        (url) => url.includes('/system/sysJxrlXqsj/getJxrlByXnxq'),
+        response({json: {success: true, code: 200, result: {kssj: null}}}),
+      ],
+    ]);
+
+    const cal = await fetchYjsyCalendar(new CookieJar(), {
+      academicYear: 2026,
+      token: 'tok-cal',
+      fetchImpl,
+    });
+    assert.equal(cal.terms.length, 1);
+    assert.equal(cal.terms[0].startDate, '2026-09-14');
+    assert.equal(cal.terms[0].endDate, '2027-01-15');
+    assert.equal(cal.terms[0].secondHalfStartDate, '2026-11-09');
+    assert.equal(cal.terms[0].totalWeeks, 18);
+    assert.deepEqual(cal.terms[0].periods[0], {n: 1, start: '08:00', end: '08:45'});
+    assert.equal(cal.currentTerm.startDate, '2026-09-14');
   });
 });
