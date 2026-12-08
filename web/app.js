@@ -1436,10 +1436,75 @@
   /* ========================================================================
      View 2: Schedule
      ======================================================================== */
+  const parseSlotWeeks = (raw) => {
+    if (Array.isArray(raw)) {
+      return [...new Set(raw.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n >= 1 && n <= 40))].sort((a, b) => a - b);
+    }
+    const text = String(raw || "").trim();
+    if (!text) return [];
+    const out = new Set();
+    for (const part of text.split(/[,，、;\s]+/)) {
+      const range = part.match(/^(\d{1,2})\s*[-~～至]\s*(\d{1,2})/);
+      if (range) {
+        const startW = Number(range[1]);
+        const endW = Number(range[2]);
+        for (let w = startW; w <= endW && w <= 40; w += 1) {
+          if (w >= 1) out.add(w);
+        }
+        continue;
+      }
+      const single = part.match(/(\d{1,2})/);
+      if (single) {
+        const w = Number(single[1]);
+        if (w >= 1 && w <= 40) out.add(w);
+      }
+    }
+    return [...out].sort((a, b) => a - b);
+  };
+
+  const inferTermStartMonday = () => {
+    const votes = new Map();
+    for (const detail of state.details.values()) {
+      const course = detail.course;
+      if (!course) continue;
+      const schedule = asArray(pick(course, "schedule"));
+      const lessons = asArray(detail.lessons).filter((l) => parseIsoDate(l.date));
+      if (!schedule.length || !lessons.length) continue;
+      for (const slot of schedule) {
+        const dow = Number(pick(slot, "dayOfWeek", "day_of_week"));
+        const weeks = parseSlotWeeks(pick(slot, "weeks"));
+        if (!dow || !weeks.length) continue;
+        const matchingDates = lessons
+          .map((l) => parseIsoDate(l.date))
+          .filter((d) => d && weekdayIndex(d) + 1 === dow)
+          .sort((a, b) => a.getTime() - b.getTime());
+        if (!matchingDates.length) continue;
+        const earliest = matchingDates[0];
+        const mondayOfEarliest = addDays(earliest, -weekdayIndex(earliest));
+        const candidateStart = addDays(mondayOfEarliest, -(weeks[0] - 1) * 7);
+        const key = isoOf(candidateStart);
+        votes.set(key, (votes.get(key) || 0) + matchingDates.length);
+      }
+    }
+    let bestKey = "";
+    let bestCount = 0;
+    for (const [key, count] of votes.entries()) {
+      if (count > bestCount) {
+        bestCount = count;
+        bestKey = key;
+      }
+    }
+    return bestKey ? parseIsoDate(bestKey) : null;
+  };
+
   const buildWeekEvents = () => {
     const start = weekStart(state.weekOffset);
     const days = Array.from({ length: 7 }, (_, index) => addDays(start, index));
     const dayIsos = days.map(isoOf);
+    const termStart = inferTermStartMonday();
+    const weekNumber = termStart
+      ? Math.round((start.getTime() - termStart.getTime()) / (7 * 86400000)) + 1
+      : null;
     const cells = new Map();
     const pushCell = (dayIdx, period, event) => {
       const key = `${dayIdx}|${period}`;
@@ -1457,6 +1522,8 @@
         const startPeriod = Number(pick(slot, "startPeriod", "start_period")) || periodAt(pick(slot, "startTime", "start_time")) || 1;
         const endPeriod = Number(pick(slot, "endPeriod", "end_period")) || startPeriod;
         if (!dayOfWeek || dayOfWeek < 1 || dayOfWeek > 7) continue;
+        const slotWeeks = parseSlotWeeks(pick(slot, "weeks"));
+        if (weekNumber !== null && slotWeeks.length > 0 && !slotWeeks.includes(weekNumber)) continue;
         const dayIdx = dayOfWeek - 1;
         const overlapping = weekLessons.some((lesson) => weekdayIndex(parseIsoDate(lesson.date) || new Date()) === dayIdx);
         if (overlapping) continue;
@@ -1492,15 +1559,15 @@
         });
       }
     }
-    return { start, days, cells };
+    return { start, days, cells, weekNumber };
   };
 
   const renderSchedule = () => {
-    const { start, days, cells } = buildWeekEvents();
+    const { start, days, cells, weekNumber } = buildWeekEvents();
     const monthLabel = `${start.getFullYear()}-${pad2(start.getMonth() + 1)}-${pad2(start.getDate())} ~ ${(() => {
       const end = addDays(start, 6);
       return `${pad2(end.getMonth() + 1)}-${pad2(end.getDate())}`;
-    })()}`;
+    })()}${weekNumber !== null && weekNumber >= 1 && weekNumber <= 30 ? ` · 第 ${weekNumber} 周` : ""}`;
     const dayNames = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
     const today = todayIso();
 

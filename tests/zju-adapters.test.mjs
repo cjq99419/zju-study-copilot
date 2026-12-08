@@ -2396,4 +2396,151 @@ describe('data normalization, PPT cross-page dedupe & parallel section disambigu
       ctx.dispose();
     }
   });
+
+  it('keeps the matching parallel section even when a later wrong section runs at the same hour, and calibrates bell times', async () => {
+    const ctx = tempContext();
+    try {
+      ctx.vault.setCredentials({username: '22500001', password: 'secret'});
+      const fetchImpl = routedFetch([
+        [
+          '/dataapi/py/pyKcbj/queryXskbByLoginUser',
+          response({
+            json: {
+              result: {
+                kcbMap: {
+                  '6': {
+                    '11': [
+                      {
+                        kcmc: '应用数值分析',
+                        kcbjId: 'NA301',
+                        kckId: 'NA301',
+                        xm: '赵教授',
+                        xqmc: '工程师学院',
+                        jxl: '工教二',
+                        cdmc: '工教二207(扇)',
+                        xqj: '6',
+                        ksjc: '11',
+                        jsjc: '14',
+                        pkxq: '16',
+                        pkxqMc: '秋冬',
+                        zc: '5,7,9',
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+          }),
+        ],
+        [
+          '/get-my-course-month',
+          response({
+            json: {
+              list: [
+                {
+                  course: [
+                    // Matching section appears FIRST
+                    {
+                      course_id: 'zc-match',
+                      title: '应用数值分析',
+                      teachers: [{realname: '赵教授'}],
+                      term_name: '2026-20271',
+                      room_name: '工程师学院工教二-207',
+                      sub_id: 'zs-match-1',
+                      sub_title: '2026-10-17 第11-14节',
+                      course_begin: '2026-10-17 18:00:00',
+                      course_over: '2026-10-17 21:15:00',
+                    },
+                    // Wrong parallel section at the SAME hour appears SECOND
+                    {
+                      course_id: 'zc-other',
+                      title: '应用数值分析',
+                      teachers: [{realname: '钱教授'}],
+                      term_name: '2026-20271',
+                      room_name: '工程师学院工教一-103',
+                      sub_id: 'zs-other-1',
+                      sub_title: '2026-10-17 第11-14节',
+                      course_begin: '2026-10-17 18:00:00',
+                      course_over: '2026-10-17 21:15:00',
+                    },
+                  ],
+                },
+              ],
+            },
+          }),
+        ],
+        [
+          (url) => url.includes('/get-course-detail') && url.includes('course_id=zc-match'),
+          response({
+            json: {
+              data: {
+                sub_list: {
+                  '2026': {
+                    '10': {
+                      '17': [
+                        {
+                          sub_id: 'zs-match-1',
+                          sub_title: '2026-10-17 第11-14节',
+                          course_begin: '2026-10-17 18:00:00',
+                          course_over: '2026-10-17 21:15:00',
+                          room_name: '工程师学院工教二-207',
+                          lecturer_name: '赵教授',
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            },
+          }),
+        ],
+        [
+          (url) => url.includes('/get-course-detail') && url.includes('course_id=zc-other'),
+          response({
+            json: {
+              data: {
+                sub_list: {
+                  '2026': {
+                    '10': {
+                      '17': [
+                        {
+                          sub_id: 'zs-other-1',
+                          sub_title: '2026-10-17 第11-14节',
+                          course_begin: '2026-10-17 18:00:00',
+                          course_over: '2026-10-17 21:15:00',
+                          room_name: '工程师学院工教一-103',
+                          lecturer_name: '钱教授',
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            },
+          }),
+        ],
+        ['/search-ppt', response({json: {list: []}})],
+        ['/search-trans-result', response({json: {list: []}})],
+        ...syncRoutes(),
+      ]);
+
+      const engine = createSyncEngine({db: ctx.db, vault: ctx.vault, fetchImpl});
+      const res = await engine.runSync({sources: {jw: true, courses: false, zhiyun: true}});
+      assert.equal(res.ok, true, JSON.stringify(res));
+
+      const course = ctx.db.prepare('SELECT * FROM courses').get();
+      assert.equal(course.teacher, '赵教授');
+      assert.equal(course.location, '工程师学院工教二-207');
+      assert.equal(JSON.parse(course.source_ids).zhiyun, 'zc-match');
+      const schedule = JSON.parse(course.schedule_json);
+      assert.equal(schedule[0].startTime, '18:00');
+      assert.equal(schedule[0].endTime, '21:15');
+
+      const lessons = ctx.db.prepare('SELECT * FROM lessons').all();
+      assert.equal(lessons.length, 1);
+      assert.equal(lessons[0].zhiyun_sub_id, 'zs-match-1');
+    } finally {
+      ctx.dispose();
+    }
+  });
 });

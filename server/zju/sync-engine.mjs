@@ -45,8 +45,9 @@ function isoWeekday(dateStr) {
 
 function compactRoom(value) {
   return String(value || '')
-    .replace(/[\s\-_（）()]+/g, '')
-    .replace(/(紫金港|玉泉|西溪|华家池|之江|舟山|海宁|校区)/g, '')
+    .replace(/[（(][^）)]*[）)]/g, '')
+    .replace(/[\s\-_]+/g, '')
+    .replace(/(紫金港|玉泉|西溪|华家池|之江|舟山|海宁|工程师学院|校区)/g, '')
     .toLowerCase();
 }
 
@@ -114,12 +115,12 @@ function scoreZhiyunCandidate(candidate, detail, canonicalRow) {
 
     const lessonLoc = lesson.location || candidate.location || '';
     if (lessonLoc && canonicalRooms.some((room) => roomsOverlap(lessonLoc, room))) {
-      score += 3;
+      score += 4;
     }
 
     const lessonLecturer = lesson.lecturer || candidate.teacher || '';
     if (canonicalTeacher && teacherSetsOverlap(lessonLecturer, canonicalTeacher)) {
-      score += 2;
+      score += 4;
     }
 
     total += score;
@@ -753,6 +754,16 @@ export function createSyncEngine({
               bearer: auth.bearer,
               fetchImpl,
             });
+            // Snapshot pre-Zhiyun course rows (from yjsy/zdbk/courses) BEFORE
+            // matchAndMergeCourses runs, so a later parallel Zhiyun section in
+            // monthly.courses cannot overwrite the student's real teacher/room
+            // before parallel-section disambiguation scores candidates.
+            const preZhiyunById = new Map(
+              db
+                .prepare('SELECT * FROM courses')
+                .all()
+                .map((row) => [row.id, row]),
+            );
             const monthlyMapping = matchAndMergeCourses(db, monthly.courses || []);
             for (const course of monthly.courses || []) {
               ensureCourseAlias(aliases, course, monthlyMapping);
@@ -815,10 +826,11 @@ export function createSyncEngine({
                 const canonicalRow = db
                   .prepare('SELECT * FROM courses WHERE id = ?')
                   .get(canonicalId);
+                const referenceRow = preZhiyunById.get(canonicalId) || canonicalRow;
                 let best = candidateEntries[0];
                 let bestScore = -1;
                 for (const entry of candidateEntries) {
-                  const score = scoreZhiyunCandidate(entry.course, entry.detail, canonicalRow);
+                  const score = scoreZhiyunCandidate(entry.course, entry.detail, referenceRow);
                   if (score > bestScore) {
                     bestScore = score;
                     best = entry;
@@ -826,19 +838,31 @@ export function createSyncEngine({
                 }
                 selectedEntries = [best];
 
-                // Record the winning Zhiyun section on the course and prune
-                // non-ready orphan lessons belonging to parallel sections.
+                // Record the winning Zhiyun section on the course, restore its
+                // teacher/location (undoing any overwrite by a later losing
+                // parallel section), and prune non-ready orphan lessons.
                 const winningZcid = String(best.course.sourceId || '');
                 if (canonicalRow && winningZcid) {
                   const ids = parseJsonColumn(canonicalRow.source_ids, {});
-                  if (ids.zhiyun !== winningZcid) {
-                    ids.zhiyun = winningZcid;
-                    db.prepare('UPDATE courses SET source_ids = ?, updated_at = ? WHERE id = ?').run(
-                      JSON.stringify(ids),
-                      new Date().toISOString(),
-                      canonicalId,
-                    );
-                  }
+                  ids.zhiyun = winningZcid;
+                  const unlocked = Number(canonicalRow.source_locked) !== 1;
+                  const nextTeacher = unlocked
+                    ? cleanTeacherNames(best.course.teacher) ||
+                      cleanTeacherNames(referenceRow?.teacher) ||
+                      canonicalRow.teacher
+                    : canonicalRow.teacher;
+                  const nextLocation = unlocked
+                    ? best.course.location || referenceRow?.location || canonicalRow.location
+                    : canonicalRow.location;
+                  db.prepare(
+                    'UPDATE courses SET source_ids = ?, teacher = ?, location = ?, updated_at = ? WHERE id = ?',
+                  ).run(
+                    JSON.stringify(ids),
+                    nextTeacher,
+                    nextLocation,
+                    new Date().toISOString(),
+                    canonicalId,
+                  );
                   const removed = db
                     .prepare(
                       `DELETE FROM lessons
@@ -856,6 +880,44 @@ export function createSyncEngine({
                     remaining.forEach((row, idx) => {
                       db.prepare('UPDATE lessons SET index_num = ? WHERE id = ?').run(idx + 1, row.id);
                     });
+                  }
+                }
+              }
+
+              // Calibrate campus-specific bell times on schedule_json from
+              // actual Zhiyun lesson start/end times (e.g. 18:50 -> 18:00).
+              const selectedLessons = selectedEntries.flatMap((entry) => entry.detail || []);
+              if (selectedLessons.length) {
+                const courseRow = db.prepare('SELECT * FROM courses WHERE id = ?').get(canonicalId);
+                if (courseRow && Number(courseRow.source_locked) !== 1) {
+                  const schedule = parseJsonColumn(courseRow.schedule_json, []);
+                  if (Array.isArray(schedule) && schedule.length) {
+                    let scheduleChanged = false;
+                    for (const slot of schedule) {
+                      const slotDow = Number(slot?.dayOfWeek) || 0;
+                      const slotStartMin = hhmmToMinutes(slot?.startTime);
+                      if (!slotDow || slotStartMin === null) continue;
+                      const match = selectedLessons.find((lesson) => {
+                        if (isoWeekday(lesson.date) !== slotDow) return false;
+                        const lMin = hhmmToMinutes(lesson.startTime);
+                        return lMin !== null && Math.abs(lMin - slotStartMin) <= 65;
+                      });
+                      if (match && match.startTime) {
+                        if (
+                          slot.startTime !== match.startTime ||
+                          (match.endTime && slot.endTime !== match.endTime)
+                        ) {
+                          slot.startTime = match.startTime;
+                          if (match.endTime) slot.endTime = match.endTime;
+                          scheduleChanged = true;
+                        }
+                      }
+                    }
+                    if (scheduleChanged) {
+                      db.prepare(
+                        'UPDATE courses SET schedule_json = ?, updated_at = ? WHERE id = ?',
+                      ).run(JSON.stringify(schedule), new Date().toISOString(), canonicalId);
+                    }
                   }
                 }
               }
