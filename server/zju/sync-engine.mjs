@@ -687,14 +687,6 @@ export function createSyncEngine({
           } else {
             const auth = await authenticateYjsy(jar, {fetchImpl});
             if (!auth.ok) throw new Error(auth.message || '研究生教务登录失败');
-            const timetable = await fetchYjsyTimetable(jar, {
-              academicYear: settings.academicYear,
-              token: auth.token,
-              fetchImpl,
-            });
-            incoming = Array.isArray(timetable)
-              ? timetable
-              : timetable.courses || [];
             const calendar = await fetchYjsyCalendar(jar, {
               academicYear: settings.academicYear,
               token: auth.token,
@@ -703,6 +695,15 @@ export function createSyncEngine({
             if (calendar && Array.isArray(calendar.terms) && calendar.terms.length) {
               settingsStore.update({academicCalendar: calendar});
             }
+            const timetable = await fetchYjsyTimetable(jar, {
+              academicYear: settings.academicYear,
+              token: auth.token,
+              calendarTerm: calendar?.currentTerm || settings.academicCalendar?.currentTerm || null,
+              fetchImpl,
+            });
+            incoming = Array.isArray(timetable)
+              ? timetable
+              : timetable.courses || [];
           }
 
           if (incoming.length) {
