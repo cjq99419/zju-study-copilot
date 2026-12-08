@@ -247,16 +247,16 @@
     return Number(match[1]) * 60 + Number(match[2]);
   };
 
-  const periodAt = (time) => {
+  const periodAt = (time, periods = PERIODS) => {
     const minutes = parseTimeToMinutes(time);
     if (minutes === null) return null;
-    for (const period of PERIODS) {
+    for (const period of periods) {
       if (minutes >= parseTimeToMinutes(period.start) - 5 && minutes < parseTimeToMinutes(period.end) + 5) return period.n;
     }
-    for (const period of PERIODS) {
+    for (const period of periods) {
       if (minutes < parseTimeToMinutes(period.end)) return period.n;
     }
-    return PERIODS[PERIODS.length - 1].n;
+    return periods[periods.length - 1].n;
   };
 
   const parseLessonPeriodRange = (lesson) => {
@@ -1497,7 +1497,7 @@
     return bestKey ? parseIsoDate(bestKey) : null;
   };
 
-  const buildWeekEvents = () => {
+  const buildWeekEvents = (periods = PERIODS) => {
     const start = weekStart(state.weekOffset);
     const days = Array.from({ length: 7 }, (_, index) => addDays(start, index));
     const dayIsos = days.map(isoOf);
@@ -1519,7 +1519,7 @@
       const weekLessons = asArray(detail.lessons).filter((lesson) => dayIsos.includes(String(lesson.date || "").slice(0, 10)));
       for (const slot of schedule) {
         const dayOfWeek = Number(pick(slot, "dayOfWeek", "day_of_week"));
-        const startPeriod = Number(pick(slot, "startPeriod", "start_period")) || periodAt(pick(slot, "startTime", "start_time")) || 1;
+        const startPeriod = Number(pick(slot, "startPeriod", "start_period")) || periodAt(pick(slot, "startTime", "start_time"), periods) || 1;
         const endPeriod = Number(pick(slot, "endPeriod", "end_period")) || startPeriod;
         if (!dayOfWeek || dayOfWeek < 1 || dayOfWeek > 7) continue;
         const slotWeeks = parseSlotWeeks(pick(slot, "weeks"));
@@ -1533,8 +1533,8 @@
           title: course.name,
           room: pick(slot, "room") || course.location || "",
           teacher: course.teacher || "",
-          time: `${pick(slot, "startTime", "start_time") || PERIODS[clamp(startPeriod - 1, 0, 13)].start}–${
-            pick(slot, "endTime", "end_time") || PERIODS[clamp(endPeriod - 1, 0, 13)].end
+          time: `${pick(slot, "startTime", "start_time") || periods[clamp(startPeriod - 1, 0, periods.length - 1)].start}–${
+            pick(slot, "endTime", "end_time") || periods[clamp(endPeriod - 1, 0, periods.length - 1)].end
           }`,
           span: Math.max(1, endPeriod - startPeriod + 1)
         });
@@ -1545,7 +1545,7 @@
         const dayIdx = weekdayIndex(date);
         const time = pick(lesson, "startTime", "start_time");
         const range = parseLessonPeriodRange(lesson);
-        const period = (range && clamp(range.start, 1, PERIODS.length)) || periodAt(time) || 1;
+        const period = (range && clamp(range.start, 1, periods.length)) || periodAt(time, periods) || 1;
         const span = range && range.end >= range.start ? clamp(range.end - range.start + 1, 1, 6) : 2;
         pushCell(dayIdx, period, {
           kind: "lesson",
@@ -1563,38 +1563,63 @@
   };
 
   const effectivePeriods = () => {
+    let isEngineerCampus = false;
     let usesEarlyEvening = false;
-    for (const detail of state.details.values()) {
-      for (const lesson of asArray(detail.lessons)) {
-        const range = parseLessonPeriodRange(lesson);
-        const st = String(pick(lesson, "startTime", "start_time") || "");
-        if (st === "18:00" && (!range || range.start === 11)) {
-          usesEarlyEvening = true;
-          break;
-        }
+    for (const course of state.courses) {
+      const campusText = `${pick(course, "campus") || ""} ${pick(course, "location") || ""}`;
+      if (campusText.includes("工程师学院")) {
+        isEngineerCampus = true;
+        break;
       }
-      if (usesEarlyEvening) break;
-      for (const slot of asArray(pick(detail.course, "schedule"))) {
-        if (Number(pick(slot, "startPeriod", "start_period")) === 11 && String(pick(slot, "startTime", "start_time") || "") === "18:00") {
-          usesEarlyEvening = true;
-          break;
-        }
-      }
-      if (usesEarlyEvening) break;
     }
-    if (!usesEarlyEvening) return PERIODS;
+    if (!isEngineerCampus) {
+      for (const detail of state.details.values()) {
+        const campusText = `${pick(detail.course, "campus") || ""} ${pick(detail.course, "location") || ""}`;
+        if (campusText.includes("工程师学院")) {
+          isEngineerCampus = true;
+          break;
+        }
+        for (const lesson of asArray(detail.lessons)) {
+          const range = parseLessonPeriodRange(lesson);
+          const st = String(pick(lesson, "startTime", "start_time") || "");
+          if (st === "18:00" && (!range || range.start === 11)) {
+            usesEarlyEvening = true;
+            break;
+          }
+        }
+        if (usesEarlyEvening) break;
+        for (const slot of asArray(pick(detail.course, "schedule"))) {
+          if (Number(pick(slot, "startPeriod", "start_period")) === 11 && String(pick(slot, "startTime", "start_time") || "") === "18:00") {
+            usesEarlyEvening = true;
+            break;
+          }
+        }
+        if (usesEarlyEvening) break;
+      }
+    }
+    if (!isEngineerCampus && !usesEarlyEvening) {
+      return {
+        periods: PERIODS,
+        profileLabel: "浙大标准作息（晚间 18:50–22:05）",
+        isEngineerCampus: false
+      };
+    }
     const earlyEvening = {
       11: { start: "18:00", end: "18:45" },
       12: { start: "18:50", end: "19:35" },
       13: { start: "19:40", end: "20:25" },
       14: { start: "20:30", end: "21:15" }
     };
-    return PERIODS.map((p) => (earlyEvening[p.n] ? { n: p.n, ...earlyEvening[p.n] } : p));
+    return {
+      periods: PERIODS.map((p) => (earlyEvening[p.n] ? { n: p.n, ...earlyEvening[p.n] } : p)),
+      profileLabel: "工程师学院作息（晚间 18:00–21:15）",
+      isEngineerCampus: true
+    };
   };
 
   const renderSchedule = () => {
-    const periods = effectivePeriods();
-    const { start, days, cells, weekNumber } = buildWeekEvents();
+    const { periods, profileLabel } = effectivePeriods();
+    const { start, days, cells, weekNumber } = buildWeekEvents(periods);
     const monthLabel = `${start.getFullYear()}-${pad2(start.getMonth() + 1)}-${pad2(start.getDate())} ~ ${(() => {
       const end = addDays(start, 6);
       return `${pad2(end.getMonth() + 1)}-${pad2(end.getDate())}`;
@@ -1768,7 +1793,7 @@
           <h1 class="page-title">课表与日程</h1>
           <p class="page-subtitle">课表来自 ${
             state.settings.identityType === "zdbk" ? "本科教务系统 (zdbk)" : "研究生教务系统 (yjsy)"
-          }，作业截止时间来自学在浙大与课堂口头要求</p>
+          } · 当前已自动匹配「${esc(profileLabel)}」</p>
         </div>
         <div class="toolbar-group">
           <button type="button" class="btn btn-secondary btn-sm" data-refresh-schedule>${ICONS.refresh} 刷新教务课表</button>

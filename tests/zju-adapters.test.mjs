@@ -2543,4 +2543,66 @@ describe('data normalization, PPT cross-page dedupe & parallel section disambigu
       ctx.dispose();
     }
   });
+
+  it('auto-selects 18:00-21:15 evening bell schedule for 工程师学院 vs 18:50-22:05 for main campuses in yjsy', async () => {
+    const fetchImpl = routedFetch([
+      [
+        '/dataapi/py/pyKcbj/queryXskbByLoginUser',
+        response({
+          json: {
+            result: {
+              kcbMap: {
+                '6': {
+                  '11': [
+                    {
+                      kcmc: '工程数值方法',
+                      kcbjId: 'ENG-11',
+                      xm: '赵教授',
+                      xqmc: '工程师学院',
+                      jxl: '工教二',
+                      cdmc: '工教二302',
+                      xqj: '6',
+                      ksjc: '11',
+                      jsjc: '14',
+                      pkxq: '16',
+                      pkxqMc: '秋冬',
+                      zc: '5,7',
+                    },
+                    {
+                      kcmc: '高等算法导论',
+                      kcbjId: 'ZJG-11',
+                      xm: '林教授',
+                      xqmc: '紫金港',
+                      jxl: '东1',
+                      cdmc: '东1-101',
+                      xqj: '6',
+                      ksjc: '11',
+                      jsjc: '14',
+                      pkxq: '16',
+                      pkxqMc: '秋冬',
+                      zc: '5,7',
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        }),
+      ],
+    ]);
+
+    const courses = await fetchYjsyTimetable(new CookieJar(), {
+      academicYear: 2026,
+      semesters: ['13'],
+      token: 'tok-1',
+      fetchImpl,
+    });
+    const eng = courses.find((c) => c.sourceId === 'ENG-11');
+    const zjg = courses.find((c) => c.sourceId === 'ZJG-11');
+    assert.ok(eng && zjg);
+    assert.equal(eng.schedule[0].startTime, '18:00');
+    assert.equal(eng.schedule[0].endTime, '21:15');
+    assert.equal(zjg.schedule[0].startTime, '18:50');
+    assert.equal(zjg.schedule[0].endTime, '22:05');
+  });
 });

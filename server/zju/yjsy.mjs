@@ -35,6 +35,15 @@ export const ZJU_PERIOD_TIMES = Object.freeze({
   15: {start: '22:10', end: '22:55'},
 });
 
+/** ZJU Polytechnic Institute (工程师学院) evening bell schedule (periods 11..15). */
+export const ENGINEER_EVENING_PERIOD_TIMES = Object.freeze({
+  11: {start: '18:00', end: '18:45'},
+  12: {start: '18:50', end: '19:35'},
+  13: {start: '19:40', end: '20:25'},
+  14: {start: '20:30', end: '21:15'},
+  15: {start: '21:20', end: '22:05'},
+});
+
 /** 学期代码: 13=秋, 14=冬, 11=春, 12=夏. */
 export const YJSY_TERMS = Object.freeze({
   13: '秋季学期',
@@ -158,8 +167,15 @@ function parseWeeks(rawWeeks, rawList) {
   return [...weeks].sort((a, b) => a - b);
 }
 
-function periodTime(period) {
-  const entry = ZJU_PERIOD_TIMES[Number(period)];
+function periodTime(period, campusOrLocation = '') {
+  const num = Number(period);
+  if (
+    String(campusOrLocation || '').includes('工程师学院') &&
+    ENGINEER_EVENING_PERIOD_TIMES[num]
+  ) {
+    return ENGINEER_EVENING_PERIOD_TIMES[num];
+  }
+  const entry = ZJU_PERIOD_TIMES[num];
   return entry ? entry : {start: '', end: ''};
 }
 
@@ -268,8 +284,9 @@ function addYjsyItem(
   const building = String(pickFirst(item.jxl, item.jxlmc)).trim();
   const room = String(pickFirst(item.cdmc, item.room)).trim();
   const location = cleanLocation(campus, building, room);
-  const startTime = periodTime(startPeriod).start;
-  const endTime = periodTime(endPeriod).end;
+  const bellScope = `${campus} ${location}`;
+  const startTime = periodTime(startPeriod, bellScope).start;
+  const endTime = periodTime(endPeriod, bellScope).end;
   const weeks = parseWeeks(pickFirst(item.zc, item.zcd), item.zcList);
   const semester = normalizeSemesterLabel(termLabel, academicYear) || String(academicYear);
 
