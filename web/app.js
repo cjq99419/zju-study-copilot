@@ -1588,22 +1588,37 @@
             </tr>
           </thead>
           <tbody>
-            ${PERIODS.map((period) => {
-              const rowEvents = [];
-              for (let dayIdx = 0; dayIdx < 7; dayIdx += 1) {
-                const list = cells.get(`${dayIdx}|${period.n}`) || [];
-                rowEvents.push({ dayIdx, list });
-              }
-              return `
-              <tr>
-                <td class="slot-label-cell">
-                  <div class="slot-name">第 ${period.n} 节</div>
-                  <div class="slot-time mono">${period.start}–${period.end}</div>
-                </td>
-                ${rowEvents
-                  .map(
-                    ({ list }) => `
-                  <td>
+            ${(() => {
+              const occupied = new Set();
+              return PERIODS.map((period) => {
+                const rowCells = [];
+                for (let dayIdx = 0; dayIdx < 7; dayIdx += 1) {
+                  const key = `${dayIdx}|${period.n}`;
+                  if (occupied.has(key)) continue;
+                  const list = cells.get(key) || [];
+                  let rowSpan = 1;
+                  if (list.length) {
+                    const desiredSpan = Math.max(
+                      ...list.map((ev) => clamp(Number(ev.span) || 1, 1, PERIODS.length - period.n + 1))
+                    );
+                    rowSpan = desiredSpan;
+                    for (let offset = 1; offset < desiredSpan; offset += 1) {
+                      const nextKey = `${dayIdx}|${period.n + offset}`;
+                      if ((cells.get(nextKey) || []).length > 0 || occupied.has(nextKey)) {
+                        rowSpan = offset;
+                        break;
+                      }
+                    }
+                    for (let offset = 1; offset < rowSpan; offset += 1) {
+                      occupied.add(`${dayIdx}|${period.n + offset}`);
+                    }
+                  }
+                  const tdAttrs =
+                    rowSpan > 1
+                      ? ` rowspan="${rowSpan}" class="timetable-span-cell" style="--span:${rowSpan}"`
+                      : "";
+                  rowCells.push(`
+                  <td${tdAttrs}>
                     ${
                       list.length
                         ? list
@@ -1623,11 +1638,18 @@
                             .join("")
                         : ""
                     }
-                  </td>`
-                  )
-                  .join("")}
+                  </td>`);
+                }
+                return `
+              <tr>
+                <td class="slot-label-cell">
+                  <div class="slot-name">第 ${period.n} 节</div>
+                  <div class="slot-time mono">${period.start}–${period.end}</div>
+                </td>
+                ${rowCells.join("")}
               </tr>`;
-            }).join("")}
+              }).join("");
+            })()}
           </tbody>
         </table>
       </div>`;

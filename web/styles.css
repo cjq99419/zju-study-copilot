@@ -1554,6 +1554,16 @@ button {
   border-right: 1px solid var(--border-subtle);
 }
 
+.timetable td.timetable-span-cell {
+  height: calc(var(--span, 1) * 92px);
+}
+
+.timetable td.timetable-span-cell .schedule-block:only-child {
+  min-height: calc(var(--span, 1) * 92px - 12px);
+  height: 100%;
+  margin-bottom: 0;
+}
+
 .timetable tr:last-child td {
   border-bottom: 0;
 }
