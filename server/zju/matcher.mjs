@@ -74,12 +74,19 @@ export function cleanTeacherNames(raw) {
     const str = String(input ?? '').trim();
     if (!str || /^\[object\s+[^\]]+\]$/i.test(str)) return;
     for (const part of str.split(/[,，、/;；|\t]+/)) {
-      let clean = part
-        .replace(/[（(]\s*\d{4,}\s*[）)]/g, '')
-        .replace(/\s+\d{4,}$/g, '')
-        .replace(/([\u4e00-\u9fa5A-Za-z])\d{4,}$/g, '$1')
+      const trimmed = part.trim();
+      if (!trimmed || /^[A-Za-z]{0,4}\d{4,}$/.test(trimmed)) continue;
+      let clean = trimmed
+        .replace(/[（(]\s*[A-Za-z]{0,4}\d{4,}\s*[）)]/g, '')
+        .replace(/\s+[A-Za-z]{0,4}\d{4,}$/g, '')
+        .replace(/([\u4e00-\u9fa5])\d{4,}$/g, '$1')
         .trim();
-      if (!clean || /^\d{4,}$/.test(clean) || /^\[object\s+[^\]]+\]$/i.test(clean)) {
+      if (
+        !clean ||
+        /^\d{4,}$/.test(clean) ||
+        /^[A-Za-z]{0,4}\d{4,}$/.test(clean) ||
+        /^\[object\s+[^\]]+\]$/i.test(clean)
+      ) {
         continue;
       }
       if (!names.includes(clean)) names.push(clean);
@@ -104,7 +111,9 @@ export function cleanTeacherNames(raw) {
     pushText(value);
   };
   visit(raw);
-  return names.join('、');
+  const hasCjk = names.some((n) => /[\u4e00-\u9fa5]/.test(n));
+  const filtered = hasCjk ? names.filter((n) => !/^[a-z]{1,2}$/.test(n)) : names;
+  return filtered.join('、');
 }
 
 /**

@@ -2214,6 +2214,9 @@ describe('data normalization, PPT cross-page dedupe & parallel section disambigu
 
     assert.equal(cleanTeacherNames('林教授（2001234）, 周教授/980045'), '林教授、周教授');
     assert.equal(cleanTeacherNames('王老师(10293)'), '王老师');
+    assert.equal(cleanTeacherNames('林教授、cs001234'), '林教授');
+    assert.equal(cleanTeacherNames('林教授、cs'), '林教授');
+    assert.equal(cleanTeacherNames('林教授、Li'), '林教授、Li');
 
     assert.equal(cleanLocation('玉泉', '教7', '教7-201'), '玉泉 教7-201');
     assert.equal(cleanLocation('玉泉', '玉泉教7-201', '教7-201'), '玉泉教7-201');

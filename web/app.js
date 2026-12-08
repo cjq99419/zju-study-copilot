@@ -1671,7 +1671,9 @@
         </div>
       </div>
 
-      ${state.scheduleMode === "week" ? grid : agenda}`;
+      ${state.scheduleMode === "week"
+        ? `<p class="mobile-scroll-hint">左右滑动查看整周课表，或切换上方「列表议程」</p>${grid}`
+        : agenda}`;
   };
 
   /* ========================================================================
@@ -3051,11 +3053,11 @@
                         const status = String(pick(log, "status") || "");
                         return `
                         <tr>
-                          <td class="mono" style="white-space:nowrap;color:var(--ink-muted)">${esc(fmtDateTime(startedAt))}</td>
-                          <td style="font-weight:600;white-space:nowrap">${esc(sourceText || "—")}</td>
-                          <td>${esc(pick(log, "summary") || pick(log, "error") || "—")}</td>
-                          <td class="mono" style="color:var(--ink-muted)">${esc(duration)}</td>
-                          <td><span class="badge ${
+                          <td data-label="开始时间" class="mono" style="white-space:nowrap;color:var(--ink-muted)">${esc(fmtDateTime(startedAt))}</td>
+                          <td data-label="数据源" style="font-weight:600;white-space:nowrap">${esc(sourceText || "—")}</td>
+                          <td data-label="结果" class="log-cell-summary">${esc(pick(log, "summary") || pick(log, "error") || "—")}</td>
+                          <td data-label="耗时" class="mono" style="color:var(--ink-muted)">${esc(duration)}</td>
+                          <td data-label="状态"><span class="badge ${
                             status === "success" ? "badge-emerald" : status === "running" ? "badge-blue" : status === "partial" ? "badge-amber" : "badge-rose"
                           }">${esc(
                             { success: "成功", running: "进行中", partial: "部分成功", failed: "失败", challenge_required: "需验证码" }[status] || status || "—"
@@ -4321,12 +4323,19 @@
       } else if (route === "settings") {
         const tab = ["account", "models", "storage"].includes(parts[1]) ? parts[1] : "account";
         navigateTo("settings", { settingsTab: tab });
+      } else if (route === "timetable") {
+        navigateTo("schedule");
+      } else if (route === "assignments") {
+        navigateTo("dashboard");
       } else if (["dashboard", "schedule", "courses", "copilot"].includes(route)) {
         navigateTo(route);
+      } else {
+        navigateTo("dashboard");
       }
     } finally {
       state.applyingHash = false;
     }
+    syncHash();
   };
 
   /* ========================================================================

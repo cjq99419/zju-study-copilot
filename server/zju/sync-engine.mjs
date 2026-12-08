@@ -912,7 +912,7 @@ export function createSyncEngine({
       const parts = [];
       if (stats.jwCourses) parts.push(`教务课程 ${stats.jwCourses} 门`);
       if (stats.courses) parts.push(`学在浙大课程 ${stats.courses} 门`);
-      if (stats.assignments) parts.push(`作业 ${stats.assignments} 项`);
+      if (stats.courses || stats.assignments) parts.push(`作业 ${stats.assignments} 项`);
       if (stats.materials) parts.push(`资料 ${stats.materials} 份`);
       if (stats.lessons) parts.push(`课次 ${stats.lessons} 节`);
       if (stats.slides || stats.asr) {
