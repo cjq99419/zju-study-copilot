@@ -44,7 +44,7 @@
      Application state
      ======================================================================== */
   const state = {
-    view: "dashboard",
+    view: "schedule",
     theme: "light",
     sidebarCollapsed: false,
     mobileMenuOpen: false,
@@ -678,12 +678,9 @@
     sidebar.classList.toggle("is-mobile-open", state.mobileMenuOpen);
     if (backdrop) backdrop.hidden = !state.mobileMenuOpen;
 
-    const pending = pendingAssignments().length;
     const navItems = [
-      { id: "dashboard", label: "学习总览", icon: "home", badge: pending > 0 ? String(pending) : "" },
       { id: "schedule", label: "课表与日程", icon: "calendar", badge: "" },
       { id: "courses", label: "我的课程", icon: "book", badge: state.courses.length ? String(state.courses.length) : "" },
-      { id: "copilot", label: "AI 复习私教", icon: "sparkles", badge: "溯源" },
       { id: "settings", label: "同步与设置", icon: "settings", badge: "" }
     ];
     const activeNav = state.view === "course-detail" || state.view === "lesson-studio" ? "courses" : state.view;
@@ -2265,7 +2262,7 @@
         <strong>该课程或课次已不存在</strong>
         <span>演示数据可能已被清除，或课程已被删除。</span>
         <div class="toolbar-group" style="justify-content:center">
-          <button type="button" class="btn btn-primary btn-sm" data-nav="dashboard">返回学习总览</button>
+          <button type="button" class="btn btn-primary btn-sm" data-nav="schedule">返回课表与日程</button>
           <button type="button" class="btn btn-secondary btn-sm" data-nav="courses">查看我的课程</button>
         </div>
       </div>`;
@@ -4414,7 +4411,7 @@
       ) {
         state.activeCourseId = "";
         state.activeLessonId = "";
-        navigateTo("dashboard");
+        navigateTo("schedule");
       }
     } catch (err) {
       toast(err.message, "error");
@@ -4432,7 +4429,7 @@
     if (state.view === "settings") {
       return `#/settings/${encodeURIComponent(state.settingsTab || "account")}`;
     }
-    return `#/${encodeURIComponent(state.view || "dashboard")}`;
+    return `#/${encodeURIComponent(state.view || "schedule")}`;
   };
 
   const syncHash = () => {
@@ -4468,14 +4465,12 @@
       } else if (route === "settings") {
         const tab = ["account", "models", "storage"].includes(parts[1]) ? parts[1] : "account";
         navigateTo("settings", { settingsTab: tab });
-      } else if (route === "timetable") {
+      } else if (route === "timetable" || route === "schedule") {
         navigateTo("schedule");
-      } else if (route === "assignments") {
-        navigateTo("dashboard");
-      } else if (["dashboard", "schedule", "courses", "copilot"].includes(route)) {
-        navigateTo(route);
+      } else if (route === "courses") {
+        navigateTo("courses");
       } else {
-        navigateTo("dashboard");
+        navigateTo("schedule");
       }
     } finally {
       state.applyingHash = false;
@@ -4500,14 +4495,12 @@
       </div>`;
     } else if (!state.booted) {
       html = `<div class="empty-state" style="padding:80px 20px"><span class="spinner spinner-lg"></span><span>正在读取本机数据…</span></div>`;
-    } else if (state.view === "dashboard") html = renderDashboard();
-    else if (state.view === "schedule") html = renderSchedule();
+    } else if (state.view === "schedule") html = renderSchedule();
     else if (state.view === "courses") html = renderCourses();
     else if (state.view === "course-detail") html = renderCourseDetail();
     else if (state.view === "lesson-studio") html = state.lessonLoading ? `<div class="empty-state" style="padding:80px"><span class="spinner spinner-lg"></span><span>正在读取课次…</span></div>` : renderLessonStudio();
-    else if (state.view === "copilot") html = renderCopilot();
     else if (state.view === "settings") html = renderSettings();
-    else html = renderDashboard();
+    else html = renderSchedule();
 
     workspace.innerHTML = html;
     if (options.resetScroll) workspace.scrollTop = 0;
@@ -4810,7 +4803,7 @@
       });
     }
     const brand = document.getElementById("brand-home-btn");
-    if (brand) brand.addEventListener("click", () => navigateTo("dashboard"));
+    if (brand) brand.addEventListener("click", () => navigateTo("schedule"));
     const mobileBtn = document.getElementById("mobile-menu-btn");
     const backdrop = document.getElementById("sidebar-backdrop");
     if (mobileBtn) {
@@ -4954,9 +4947,14 @@
 
       const gotoHwBtn = closest("[data-goto-hw]");
       if (gotoHwBtn) {
-        state.hwFilter = "all-todo";
-        state.expandedHw.add(gotoHwBtn.dataset.gotoHw);
-        navigateTo("dashboard");
+        const hw = state.assignments.find((item) => item.id === gotoHwBtn.dataset.gotoHw);
+        const cid = hw && pick(hw, "courseId", "course_id");
+        if (cid) {
+          state.courseTab = "assignments";
+          openCourse(cid);
+        } else {
+          navigateTo("schedule");
+        }
         return;
       }
 
