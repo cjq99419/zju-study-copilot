@@ -135,18 +135,18 @@
   const PERIODS = [
     { n: 1, start: "08:00", end: "08:45" },
     { n: 2, start: "08:50", end: "09:35" },
-    { n: 3, start: "09:50", end: "10:35" },
-    { n: 4, start: "10:40", end: "11:25" },
-    { n: 5, start: "11:30", end: "12:15" },
-    { n: 6, start: "13:15", end: "14:00" },
-    { n: 7, start: "14:05", end: "14:50" },
+    { n: 3, start: "10:00", end: "10:45" },
+    { n: 4, start: "10:50", end: "11:35" },
+    { n: 5, start: "11:40", end: "12:25" },
+    { n: 6, start: "13:25", end: "14:10" },
+    { n: 7, start: "14:15", end: "15:00" },
     { n: 8, start: "15:05", end: "15:50" },
-    { n: 9, start: "15:55", end: "16:40" },
-    { n: 10, start: "16:45", end: "17:30" },
-    { n: 11, start: "18:30", end: "19:15" },
-    { n: 12, start: "19:20", end: "20:05" },
-    { n: 13, start: "20:15", end: "21:00" },
-    { n: 14, start: "21:05", end: "21:50" }
+    { n: 9, start: "16:15", end: "17:00" },
+    { n: 10, start: "17:05", end: "17:50" },
+    { n: 11, start: "18:50", end: "19:35" },
+    { n: 12, start: "19:40", end: "20:25" },
+    { n: 13, start: "20:30", end: "21:15" },
+    { n: 14, start: "21:20", end: "22:05" }
   ];
 
   /* ========================================================================
@@ -1562,7 +1562,38 @@
     return { start, days, cells, weekNumber };
   };
 
+  const effectivePeriods = () => {
+    let usesEarlyEvening = false;
+    for (const detail of state.details.values()) {
+      for (const lesson of asArray(detail.lessons)) {
+        const range = parseLessonPeriodRange(lesson);
+        const st = String(pick(lesson, "startTime", "start_time") || "");
+        if (st === "18:00" && (!range || range.start === 11)) {
+          usesEarlyEvening = true;
+          break;
+        }
+      }
+      if (usesEarlyEvening) break;
+      for (const slot of asArray(pick(detail.course, "schedule"))) {
+        if (Number(pick(slot, "startPeriod", "start_period")) === 11 && String(pick(slot, "startTime", "start_time") || "") === "18:00") {
+          usesEarlyEvening = true;
+          break;
+        }
+      }
+      if (usesEarlyEvening) break;
+    }
+    if (!usesEarlyEvening) return PERIODS;
+    const earlyEvening = {
+      11: { start: "18:00", end: "18:45" },
+      12: { start: "18:50", end: "19:35" },
+      13: { start: "19:40", end: "20:25" },
+      14: { start: "20:30", end: "21:15" }
+    };
+    return PERIODS.map((p) => (earlyEvening[p.n] ? { n: p.n, ...earlyEvening[p.n] } : p));
+  };
+
   const renderSchedule = () => {
+    const periods = effectivePeriods();
     const { start, days, cells, weekNumber } = buildWeekEvents();
     const monthLabel = `${start.getFullYear()}-${pad2(start.getMonth() + 1)}-${pad2(start.getDate())} ~ ${(() => {
       const end = addDays(start, 6);
@@ -1590,7 +1621,7 @@
           <tbody>
             ${(() => {
               const occupied = new Set();
-              return PERIODS.map((period) => {
+              return periods.map((period) => {
                 const rowCells = [];
                 for (let dayIdx = 0; dayIdx < 7; dayIdx += 1) {
                   const key = `${dayIdx}|${period.n}`;
@@ -1599,7 +1630,7 @@
                   let rowSpan = 1;
                   if (list.length) {
                     const desiredSpan = Math.max(
-                      ...list.map((ev) => clamp(Number(ev.span) || 1, 1, PERIODS.length - period.n + 1))
+                      ...list.map((ev) => clamp(Number(ev.span) || 1, 1, periods.length - period.n + 1))
                     );
                     rowSpan = desiredSpan;
                     for (let offset = 1; offset < desiredSpan; offset += 1) {
