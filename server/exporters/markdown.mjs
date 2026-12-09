@@ -217,8 +217,9 @@ export function renderLessonMarkdown(course, lesson, assignments = []) {
     const bullets = asArray(field(slide, 'pptBullets', 'ppt_bullets'));
     for (const bullet of bullets) lines.push(`- ${toStringValue(bullet)}`);
 
-    const teacherNote = toStringValue(field(slide, 'teacherNote', 'teacher_note'));
-    if (teacherNote) lines.push(`- **老师口述补充**：${teacherNote}`);
+    const aiNote = toStringValue(field(slide, 'aiNote', 'ai_note'));
+    const teacherNote = aiNote || toStringValue(field(slide, 'teacherNote', 'teacher_note'));
+    if (teacherNote) lines.push(`- **${aiNote ? 'AI 整理要点' : '老师口述补充'}**：${teacherNote}`);
 
     const asrExcerpt = toStringValue(field(slide, 'asrExcerpt', 'asr_excerpt'));
     if (asrExcerpt) lines.push(`- **课堂原话摘录**：${asrExcerpt}`);
@@ -249,6 +250,23 @@ export function renderLessonMarkdown(course, lesson, assignments = []) {
     lines.push('## 考点提示');
     lines.push('');
     lines.push(exam.trim());
+    lines.push('');
+  }
+
+  const manual = field(notes, 'manual') || {};
+  const manualPages = asArray(field(manual, 'pageNotes', 'page_notes'));
+  const lectureNote = toStringValue(field(manual, 'lectureNote', 'lecture_note'));
+  if (lectureNote || manualPages.length) {
+    lines.push('## 我的批注');
+    lines.push('');
+    if (lectureNote) {
+      lines.push(`- **本讲**：${lectureNote}`);
+    }
+    for (const note of manualPages) {
+      const page = Number(field(note, 'page')) || 0;
+      const text = toStringValue(field(note, 'text'));
+      if (text) lines.push(`- **P.${page || '—'}**：${text}`);
+    }
     lines.push('');
   }
 
@@ -430,10 +448,27 @@ export function renderCourseBundleMarkdown(course, lessons = [], assignments = [
         const page = Number(field(slide, 'page')) || 0;
         const slideTitle = toStringValue(field(slide, 'title'));
         const bullets = asArray(field(slide, 'pptBullets', 'ppt_bullets')).map((bullet) => toStringValue(bullet));
-        const teacherNote = toStringValue(field(slide, 'teacherNote', 'teacher_note'));
+        const aiNote = toStringValue(field(slide, 'aiNote', 'ai_note'));
+        const teacherNote = aiNote || toStringValue(field(slide, 'teacherNote', 'teacher_note'));
         const head = `P.${pad(page)}${slideTitle ? ` ${slideTitle}` : ''}`;
         lines.push(`- **${head}**${bullets.length ? `：${bullets.join('；')}` : ''}`);
-        if (teacherNote) lines.push(`  - 老师口述补充：${teacherNote}`);
+        if (teacherNote) lines.push(`  - ${aiNote ? 'AI 整理要点' : '老师口述补充'}：${teacherNote}`);
+      }
+      lines.push('');
+    }
+
+    const lessonNotes = notesOf(lesson);
+    const manual = field(lessonNotes, 'manual') || {};
+    const manualPages = asArray(field(manual, 'pageNotes', 'page_notes'));
+    const lectureNote = toStringValue(field(manual, 'lectureNote', 'lecture_note'));
+    if (lectureNote || manualPages.length) {
+      lines.push('**我的批注**');
+      lines.push('');
+      if (lectureNote) lines.push(`- 本讲：${lectureNote}`);
+      for (const note of manualPages) {
+        const page = Number(field(note, 'page')) || 0;
+        const text = toStringValue(field(note, 'text'));
+        if (text) lines.push(`- P.${page || '—'}：${text}`);
       }
       lines.push('');
     }
@@ -582,7 +617,31 @@ export function exportToObsidianVault(db, vaultDir, { courseIds = [] } = {}) {
     mkdirSync(courseDir, { recursive: true, mode: 0o700 });
 
     const lessons = db
-      .prepare('SELECT * FROM lessons WHERE course_id = ? ORDER BY date, index_num')
+      .prepare(
+        `SELECT l.* FROM lessons l
+         WHERE l.course_id = ?
+           AND (
+             NOT EXISTS (
+               SELECT 1 FROM zhiyun_bindings b
+               WHERE b.course_id = l.course_id AND b.status = 'active'
+             )
+             OR l.zhiyun_binding_id IN (
+               SELECT id FROM zhiyun_bindings
+               WHERE course_id = l.course_id AND status = 'active'
+             )
+             OR (
+               l.zhiyun_binding_id = ''
+               AND (
+                 l.zhiyun_course_id = ''
+                 OR l.zhiyun_course_id IN (
+                   SELECT zhiyun_course_id FROM zhiyun_bindings
+                   WHERE course_id = l.course_id AND status = 'active'
+                 )
+               )
+             )
+           )
+         ORDER BY l.date, l.index_num`
+      )
       .all(course.id);
     const assignments = db
       .prepare("SELECT * FROM assignments WHERE course_id = ? ORDER BY CASE WHEN due_date = '' THEN 1 ELSE 0 END, due_date, due_time")

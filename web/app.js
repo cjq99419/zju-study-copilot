@@ -38,7 +38,8 @@
     chevronDown: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>',
     folder: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>',
     eye: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>',
-    trash: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg>'
+    trash: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg>',
+    close: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>'
   };
 
   /* ========================================================================
@@ -89,6 +90,24 @@
     courseTab: "lessons",
     courseSearch: "",
     courseSemester: "all",
+
+    zhiyun: {
+      bindings: [],
+      jobs: [],
+      busy: false,
+      polling: null,
+      activeJobId: "",
+      candidateCourseId: "",
+      candidates: [],
+      candidateTarget: null,
+      searchOpen: false,
+      searchQuery: "",
+      searchResults: [],
+      searchLoading: false,
+      searchError: "",
+      exportDir: "",
+      exportBusy: false
+    },
 
     hwFilter: "all-todo",
     expandedHw: new Set(),
@@ -969,6 +988,10 @@
     state.syncLogs = asArray(boot.syncLogs);
     state.indexStats = boot.indexStats || {};
     state.counts = boot.counts || {};
+    if (boot.zhiyun && typeof boot.zhiyun === "object") {
+      state.zhiyun.bindings = asArray(boot.zhiyun.bindings);
+      state.zhiyun.jobs = asArray(boot.zhiyun.jobs);
+    }
     if (boot.syncProgress && typeof boot.syncProgress === "object") {
       state.syncProgress = { ...state.syncProgress, ...boot.syncProgress };
       state.syncRunning = Boolean(boot.syncProgress.running);
@@ -1832,6 +1855,152 @@
   };
 
   /* ========================================================================
+     View 3A: Zhiyun class binding / collection (course materials)
+     ======================================================================== */
+  const zhiyunBindingFor = (courseId) =>
+    asArray(state.zhiyun.bindings).find((item) => String(item.courseId) === String(courseId)) || null;
+
+  const zhiyunJobFor = (courseId, activeOnly = false) => {
+    const jobs = asArray(state.zhiyun.jobs)
+      .filter((job) => String(job.courseId) === String(courseId))
+      .filter((job) => !activeOnly || ["queued", "running"].includes(job.status))
+      .sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
+    return jobs[0] || null;
+  };
+
+  const zhiyunJobLabel = (job) => {
+    if (!job) return "";
+    if (job.status === "queued") return "等待开始";
+    if (job.status === "running") return job.stage || "正在采集";
+    if (job.status === "partial") return "部分完成";
+    if (job.status === "failed") return "采集失败";
+    return "已完成";
+  };
+
+  const renderZhiyunJobProgress = (job, course) => {
+    if (!job) return "";
+    const active = ["queued", "running"].includes(job.status);
+    const pct = job.total ? Math.min(100, Math.round((Number(job.done) / Number(job.total)) * 100)) : 6;
+    if (active) {
+      return `<div class="zy-progress" role="status">
+        <div class="zy-progress-head">
+          <span>${esc(zhiyunJobLabel(job))}</span>
+          <span class="mono">${esc(String(job.done || 0))}/${esc(String(job.total || "?"))} 讲</span>
+        </div>
+        <div class="zy-progress-track"><span style="width:${Math.max(6, pct)}%"></span></div>
+        <div class="zy-progress-foot">
+          <span>${esc(job.stage || "正在准备课件与转写")}</span>
+          <span>可以离开本页，回来后继续。</span>
+        </div>
+      </div>`;
+    }
+    if (job.status === "failed") {
+      return `<div class="zy-notice is-error">${ICONS.alert}<span>${esc(job.error || "采集失败，请重试。")}</span></div>`;
+    }
+    if (job.status === "partial") {
+      const failed = asArray(job.failed).length;
+      return `<div class="zy-notice is-warn">${ICONS.alert}<span>部分完成：${esc(String(failed))} 讲失败，可重试；已完成的讲次不会重复采集。</span></div>`;
+    }
+    return "";
+  };
+
+  const renderZhiyunPanel = (course) => {
+    const binding = zhiyunBindingFor(course.id);
+    const job = zhiyunJobFor(course.id, true) || zhiyunJobFor(course.id);
+    const running = Boolean(job && ["queued", "running"].includes(job.status));
+    const last = binding && binding.lastCollectedAt ? `上次采集：${fmtDate(binding.lastCollectedAt)}` : "尚未采集";
+    const boundTitle = binding
+      ? `${binding.teacher || "授课教师未记录"}${binding.title ? ` · ${binding.title}` : ""}`
+      : "还没确认智云课堂";
+    const boundDesc = binding
+      ? "只采集这个课堂的讲次、PPT 与转写；更换课堂不会改动课表。"
+      : "同名课程可能有多个平行班。先确认一次，之后只采集这个课堂。";
+    return `<section class="card zy-panel" aria-label="智云课堂资料">
+      <div class="zy-panel-main">
+        <div class="zy-panel-mark">${ICONS.play}</div>
+        <div class="zy-panel-copy">
+          <div class="zy-panel-kicker">智云课堂 · 课程资料</div>
+          <h3 class="zy-panel-title">${esc(boundTitle)}</h3>
+          <p class="zy-panel-desc">${esc(boundDesc)}</p>
+          <div class="zy-panel-meta">
+            ${binding ? `<span class="zy-pill is-ok">${ICONS.check} 已确认</span>` : `<span class="zy-pill">未确认</span>`}
+            <span>${esc(last)}</span>
+            ${binding && binding.source === "auto" ? "<span>系统推荐，可更换</span>" : ""}
+          </div>
+        </div>
+      </div>
+      <div class="zy-panel-actions">
+        ${
+          binding
+            ? `<button type="button" class="btn btn-ghost btn-sm" data-zy-change="${esc(course.id)}">更换课堂</button>`
+            : `<button type="button" class="btn btn-secondary btn-sm" data-zy-confirm="${esc(course.id)}">确认课堂</button>`
+        }
+        <button type="button" class="btn btn-primary btn-sm" data-zy-collect="${esc(course.id)}" ${running ? "disabled" : ""}>
+          ${running ? '<span class="spinner"></span> 正在采集…' : `${ICONS.sparkles} ${binding ? "采集 / 更新资料" : "采集资料"}`}
+        </button>
+        <button type="button" class="btn btn-ghost btn-sm" data-zy-export-md="${esc(course.id)}">${ICONS.download} Markdown</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-zy-export-obsidian="${esc(course.id)}">${ICONS.download} Obsidian</button>
+      </div>
+      ${renderZhiyunJobProgress(job, course)}
+    </section>`;
+  };
+
+  const renderZhiyunCandidateModal = () => {
+    const courseId = state.zhiyun.candidateCourseId;
+    const candidates = asArray(state.zhiyun.candidates);
+    const target = state.zhiyun.candidateTarget || {};
+    if (!courseId) return;
+    const rows = candidates.length
+      ? candidates
+          .map((candidate, index) => {
+            const recommended = index === 0;
+            const reasons = asArray(candidate.reasons);
+            return `<label class="zy-candidate ${recommended ? "is-recommended" : ""}">
+              <input type="radio" name="zy-candidate" value="${esc(candidate.zhiyunCourseId)}" ${recommended ? "checked" : ""} />
+              <span class="zy-candidate-body">
+                <strong>${esc(candidate.teacher || "教师未记录")}${candidate.title ? ` · ${esc(candidate.title)}` : ""}</strong>
+                <span>${esc(candidate.code || "课程代码未记录")} · ${esc(candidate.semester || "学期未记录")} · ${esc(candidate.room || "教室未记录")}</span>
+                <span>${esc(candidate.firstDate || "")}${candidate.lastDate ? ` – ${esc(candidate.lastDate)}` : ""} · ${esc(String(candidate.lectureCount || 0))} 讲</span>
+                <span class="zy-reasons">${reasons.slice(0, 4).map((reason) => `<em>${esc(reason)}</em>`).join("")}</span>
+              </span>
+            </label>`;
+          })
+          .join("")
+      : `<div class="empty-state" style="padding:30px 10px"><strong>没有找到与你课表匹配的智云课堂</strong><span>请确认课程名、教师或换一个账号后再试。</span></div>`;
+    openModal(`<div class="modal-card zy-modal">
+      <div class="modal-header">
+        <div>
+          <div class="modal-kicker">智云课堂</div>
+          <h2 class="modal-title">哪个课堂是你上的？</h2>
+          <p class="modal-subtitle">${esc(target.name || "当前课程")} · 同名平行班可能教师、时间不同。确认一次，以后只采集这个课堂。</p>
+        </div>
+        <button type="button" class="icon-btn" data-close-modal aria-label="关闭">${ICONS.close}</button>
+      </div>
+      <div class="modal-body">
+        <div class="zy-candidate-list">${rows}</div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-ghost" data-close-modal>都不是我的课堂</button>
+        <button type="button" class="btn btn-primary" data-zy-bind-selected ${candidates.length ? "" : "disabled"}>就是这门</button>
+      </div>
+    </div>`);
+  };
+
+  const openZhiyunCandidates = (courseId, discovery = {}) => {
+    state.zhiyun.candidateCourseId = courseId;
+    state.zhiyun.candidates = asArray(discovery.candidates);
+    state.zhiyun.candidateTarget = discovery.course || courseById(courseId) || {};
+    renderZhiyunCandidateModal();
+  };
+
+  const loadZhiyunOverview = async () => {
+    const data = await api("/api/zhiyun/overview");
+    state.zhiyun.bindings = asArray(data.bindings);
+    state.zhiyun.jobs = asArray(data.jobs);
+    return data;
+  };
+
+  /* ========================================================================
      View 3A: Course list
      ======================================================================== */
   const renderCourses = () => {
@@ -1921,6 +2090,8 @@
                         <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px;flex-wrap:wrap">
                           ${course.code ? `<span class="badge badge-neutral mono">${esc(course.code)}</span>` : ""}
                           ${course.semester ? `<span class="badge badge-blue">${esc(course.semester)}</span>` : ""}
+                          ${zhiyunBindingFor(course.id) ? '<span class="badge badge-emerald">智云已确认</span>' : ""}
+                          ${zhiyunJobFor(course.id, true) ? '<span class="badge badge-blue">采集中</span>' : ""}
                           ${pick(course, "isDemo", "is_demo") ? '<span class="badge badge-violet">示例</span>' : ""}
                         </div>
                         <h3 class="course-card-title">${esc(course.name)}</h3>
@@ -2019,18 +2190,29 @@
                 const notes = pick(lesson, "notes") || {};
                 const status = pick(lesson, "noteStatus", "note_status") || "none";
                 const summary = pick(lesson, "summary") || asText(pick(notes, "summary"));
+                const slideCount = asArray(pick(lesson, "slides")).length;
+                const asrCount = asArray(pick(lesson, "asr")).length;
+                const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+                const futureLesson = Boolean(lesson.date && /^\d{4}-\d{2}-\d{2}$/.test(lesson.date) && lesson.date > today);
+                const availability = futureLesson
+                  ? '<span class="badge badge-neutral">待发布</span>'
+                  : !slideCount && !asrCount
+                    ? '<span class="badge badge-amber">无课件 / 转写</span>'
+                    : !slideCount
+                      ? '<span class="badge badge-amber">仅转写</span>'
+                      : !asrCount
+                        ? '<span class="badge badge-amber">仅课件</span>'
+                        : status === "ready"
+                          ? '<span class="badge badge-emerald">已对齐</span>'
+                          : status === "failed"
+                            ? '<span class="badge badge-rose">生成失败</span>'
+                            : '<span class="badge badge-neutral">待生成</span>';
                 return `
                 <article class="card card-interactive lesson-card" data-open-studio="${esc(course.id)}|${esc(lesson.id)}">
                   <div class="lesson-card-top">
                     <span class="badge badge-blue">第 ${esc(pick(lesson, "indexNum", "index_num") || "")} 讲</span>
                     <span style="font-size:12px;color:var(--ink-muted)">${esc(fmtDate(lesson.date))}</span>
-                    ${
-                      status === "ready"
-                        ? '<span class="badge badge-emerald">已对齐</span>'
-                        : status === "failed"
-                        ? '<span class="badge badge-rose">生成失败</span>'
-                        : '<span class="badge badge-neutral">待生成</span>'
-                    }
+                    ${availability}
                   </div>
                   <h3 class="lesson-card-title">${esc(formatLessonTitle(lesson) || "未命名课次")}</h3>
                   <p class="lesson-card-summary">${esc(
@@ -2052,8 +2234,11 @@
         : `<div class="card empty-state">
             <span class="empty-icon">${ICONS.calendar}</span>
             <strong>该课程还没有课次</strong>
-            <span>课次会在同步智云课堂后生成；也可以先上传本地课件与 ASR 转写。</span>
-            <button type="button" class="btn btn-primary btn-sm" data-open-upload data-course="${esc(course.id)}">${ICONS.upload} 上传本地课件 / ASR</button>
+            <span>先确认智云课堂并采集资料，或上传本地课件与 ASR 转写。</span>
+            <div class="toolbar-group" style="justify-content:center">
+              <button type="button" class="btn btn-primary btn-sm" data-zy-collect="${esc(course.id)}">${ICONS.sparkles} 采集智云资料</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-open-upload data-course="${esc(course.id)}">${ICONS.upload} 上传本地课件 / ASR</button>
+            </div>
           </div>`;
     } else if (state.courseTab === "assignments") {
       tabBody = courseAssignments.length
@@ -2231,6 +2416,8 @@
         </div>
       </div>
 
+      ${renderZhiyunPanel(course)}
+
       <div class="underline-tabs">
         ${[
           { id: "lessons", label: `课次与对齐笔记 (${lessons.length})` },
@@ -2299,6 +2486,7 @@
     }
 
     const notes = lessonNotes(lesson);
+    const manualNotes = pick(notes, "manual") || {};
     const slides = asArray(pick(lesson, "slides"));
     const status = pick(lesson, "noteStatus", "note_status") || "none";
     const replayUrl = pick(lesson, "replayUrl", "replay_url") || "";
@@ -2329,7 +2517,7 @@
     const slideQuery = String(state.slideSearch || "").trim().toLowerCase();
     const filteredSlides = slides.filter((slide) => {
       if (state.slideOnlyKey) {
-        const hasTeacher = Boolean(pick(slide, "teacherNote", "teacher_note"));
+        const hasTeacher = Boolean(pick(slide, "aiNote", "teacherNote", "teacher_note"));
         const isKey = Boolean(pick(slide, "isKey", "is_key"));
         const hasTags = asArray(pick(slide, "tags")).length > 0;
         if (!hasTeacher && !isKey && !hasTags) return false;
@@ -2338,7 +2526,7 @@
       const pageNum = String(Number(pick(slide, "page")) || "");
       const title = String(pick(slide, "title") || "").toLowerCase();
       const bulletsText = asArray(pick(slide, "pptBullets", "ppt_bullets")).join(" ").toLowerCase();
-      const noteText = String(pick(slide, "teacherNote", "teacher_note") || "").toLowerCase();
+      const noteText = String(pick(slide, "aiNote", "teacherNote", "teacher_note") || "").toLowerCase();
       const asrText = String(pick(slide, "asrExcerpt", "asr_excerpt") || "").toLowerCase();
       return (
         pageNum === slideQuery ||
@@ -2359,7 +2547,7 @@
           const page = Number(pick(slide, "page")) || 1;
           const seconds = Number(pick(slide, "createdSec", "created_sec", "timestampSec", "timestamp_sec")) || 0;
           const asrExcerpt = String(pick(slide, "asrExcerpt", "asr_excerpt") || "");
-          const teacherNote = String(pick(slide, "teacherNote", "teacher_note") || "");
+          const teacherNote = String(pick(slide, "aiNote", "teacherNote", "teacher_note") || "");
           const bullets = asArray(pick(slide, "pptBullets", "ppt_bullets"));
           const expanded = state.expandedAsr.has(page);
           const asrSegments = asArray(pick(lesson, "asr")).filter((segment) => {
@@ -2397,18 +2585,26 @@
                   }
                 </div>
                 <div class="aligned-panel aligned-panel-asr">
-                  <div class="aligned-panel-label">🎙️ 老师口述补充</div>
+                  <div class="aligned-panel-label">✨ AI 整理要点 <span class="zy-ai-source">AI 整理</span></div>
                   ${
                     teacherNote
                       ? `<ul class="bullet-list"><li>${esc(teacherNote)}</li></ul>`
                       : `<div class="empty-state-inline">${
                           status === "ready"
-                            ? "这一页讲师未作额外口述补充。"
-                            : "尚未生成 AI 口述补充，点击上方「AI 生成对齐笔记」即可提炼。"
+                            ? "这一页暂无 AI 整理要点，可回到右侧原话与 PPT 原文。"
+                            : "尚未生成 AI 要点，点击上方「AI 生成对齐笔记」即可提炼。"
                         }</div>`
                   }
                   ${asrExcerpt ? `<div class="exam-callout">${esc(asrExcerpt)}</div>` : ""}
                 </div>
+              </div>
+              <div class="zy-manual-note">
+                <span class="zy-manual-label">我的批注</span>
+                <span class="zy-manual-text">${esc(
+                  (asArray(pick(manualNotes, "pageNotes")).find((item) => Number(item.page) === page) || {}).text ||
+                    "还没有批注"
+                )}</span>
+                <button type="button" class="btn btn-ghost btn-xs" data-zy-annotate="${page}">${ICONS.copy} 编辑</button>
               </div>
               ${
                 asrSegments.length
@@ -2560,6 +2756,8 @@
               ? `<a class="btn btn-secondary btn-sm" href="${esc(replayUrl)}" target="_blank" rel="noreferrer noopener">${ICONS.play} 直达智云回放</a>`
               : ""
           }
+          <button type="button" class="btn btn-secondary btn-sm" data-zy-search>${ICONS.search} 检索本课</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-zy-annotate="0">${ICONS.copy} 本讲批注</button>
           <button type="button" class="btn btn-secondary btn-sm" data-align-lesson="${esc(lesson.id)}" ${state.aligning ? "disabled" : ""}>
             ${state.aligning ? `<span class="spinner"></span> 生成中…` : `${ICONS.sparkles} ${status === "ready" ? "AI 重新生成对齐笔记" : "AI 生成对齐笔记"}`}
           </button>
@@ -2602,6 +2800,16 @@
                     </div>`
                   : ""
               }
+            </section>`
+          : ""
+      }
+
+      ${
+        pick(manualNotes, "lectureNote")
+          ? `<section class="card zy-manual-note" style="margin-top:12px">
+              <span class="zy-manual-label">本讲批注</span>
+              <span class="zy-manual-text">${esc(pick(manualNotes, "lectureNote"))}</span>
+              <button type="button" class="btn btn-ghost btn-xs" data-zy-annotate="0">${ICONS.copy} 编辑</button>
             </section>`
           : ""
       }
@@ -5955,6 +6163,356 @@
   };
 
   /* ========================================================================
+     Zhiyun actions
+     ======================================================================== */
+  const upsertZhiyunJob = (job) => {
+    if (!job || !job.id) return;
+    state.zhiyun.jobs = [
+      job,
+      ...asArray(state.zhiyun.jobs).filter((item) => item.id !== job.id)
+    ];
+  };
+
+  const stopZhiyunPolling = () => {
+    if (state.zhiyun.polling) {
+      clearTimeout(state.zhiyun.polling);
+      state.zhiyun.polling = null;
+    }
+    state.zhiyun.activeJobId = "";
+  };
+
+  const refreshAfterZhiyunJob = async (courseId, job) => {
+    try {
+      await loadZhiyunOverview();
+      await refreshCourses();
+      if (state.details.has(courseId)) await loadCourseDetail(courseId, { force: true });
+      if (state.view === "lesson-studio" && state.activeCourseId === courseId) {
+        await openLessonStudio(courseId, state.activeLessonId);
+      } else {
+        renderAll({ keepScroll: true });
+      }
+    } catch (err) {
+      toast(err.message, "error");
+    }
+    if (job.status === "failed") {
+      toast(job.error || "智云采集失败，请重试。", "error");
+    } else if (job.status === "partial") {
+      toast(`已采集 ${job.collected || job.done || 0} 讲，部分讲次失败，可重试。`, "warn");
+    } else {
+      toast(`课表资料已更新：${job.collected || job.done || 0} 讲。`, "success");
+    }
+  };
+
+  const pollZhiyunJob = (jobId) => {
+    stopZhiyunPolling();
+    state.zhiyun.activeJobId = jobId;
+    const tick = async () => {
+      if (state.zhiyun.activeJobId !== jobId) return;
+      try {
+        const data = await api(`/api/zhiyun/jobs/${encodeURIComponent(jobId)}`);
+        const job = data.job;
+        if (!job) throw new Error("采集任务不存在");
+        upsertZhiyunJob(job);
+        if (["success", "partial", "failed"].includes(job.status)) {
+          stopZhiyunPolling();
+          await refreshAfterZhiyunJob(job.courseId, job);
+          return;
+        }
+        if (state.view === "course-detail" && state.activeCourseId === job.courseId) {
+          renderAll({ keepScroll: true });
+        }
+        state.zhiyun.polling = setTimeout(tick, 900);
+      } catch (err) {
+        stopZhiyunPolling();
+        toast(err.message, "error");
+      }
+    };
+    state.zhiyun.polling = setTimeout(tick, 500);
+  };
+
+  const resumeZhiyunPolling = () => {
+    const job = asArray(state.zhiyun.jobs).find((item) => ["queued", "running"].includes(item.status));
+    if (job) pollZhiyunJob(job.id);
+  };
+
+  const discoverZhiyun = async (courseId) => {
+    if (!courseId || state.zhiyun.busy) return;
+    state.zhiyun.busy = true;
+    openModal(`<div class="modal-card zy-modal"><div class="modal-body"><div class="empty-state" style="padding:48px 10px"><span class="spinner spinner-lg"></span><strong>正在读取智云课堂…</strong><span>会按课程名、教师、学期与上课时间匹配，不会改动课表。</span></div></div></div>`, { noFocus: true });
+    try {
+      const data = await api("/api/zhiyun/discover", {
+        method: "POST",
+        body: { courseId }
+      });
+      if (!asArray(data.candidates).length) {
+        closeAllModals();
+        toast("没有找到匹配的智云课堂，请确认课程名/教师或稍后重试。", "warn");
+        return;
+      }
+      openZhiyunCandidates(courseId, data);
+    } catch (err) {
+      closeAllModals();
+      toast(err.message, "error");
+    } finally {
+      state.zhiyun.busy = false;
+    }
+  };
+
+  const bindSelectedZhiyun = async () => {
+    const courseId = state.zhiyun.candidateCourseId;
+    const selected = document.querySelector('input[name="zy-candidate"]:checked');
+    if (!courseId || !selected) {
+      toast("请选择一个课堂", "warn");
+      return;
+    }
+    const candidate = asArray(state.zhiyun.candidates).find(
+      (item) => String(item.zhiyunCourseId) === String(selected.value)
+    );
+    if (!candidate) return;
+    try {
+      await api("/api/zhiyun/bind", {
+        method: "POST",
+        body: {
+          courseId,
+          zhiyunCourseId: candidate.zhiyunCourseId,
+          title: candidate.title,
+          teacher: candidate.teacher,
+          confidence: candidate.score
+        }
+      });
+      closeAllModals();
+      await loadZhiyunOverview();
+      if (state.details.has(courseId)) await loadCourseDetail(courseId, { force: true });
+      renderAll({ keepScroll: true });
+      toast(`已确认智云课堂：${candidate.teacher || "教师未记录"}`, "success");
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  };
+
+  const startZhiyunCollection = async (courseId) => {
+    if (!courseId || state.zhiyun.busy) return;
+    state.zhiyun.busy = true;
+    try {
+      const data = await api("/api/zhiyun/collect", {
+        method: "POST",
+        body: { courseId, mode: "update" }
+      });
+      if (!data.ok) {
+        if (asArray(data.candidates).length) {
+          openZhiyunCandidates(courseId, data);
+          toast("先确认哪个课堂是你上的，再开始采集。", "info");
+        } else {
+          toast("没有找到匹配的智云课堂，请确认账号与课程信息。", "warn");
+        }
+        return;
+      }
+      if (data.binding) {
+        state.zhiyun.bindings = [
+          data.binding,
+          ...asArray(state.zhiyun.bindings).filter((item) => item.courseId !== courseId)
+        ];
+      }
+      if (data.job) {
+        upsertZhiyunJob(data.job);
+        if (data.autoBound) toast("已自动匹配智云课堂，正在采集…", "success");
+        else toast("已开始采集，可离开本页。", "success");
+        pollZhiyunJob(data.job.id);
+        renderAll({ keepScroll: true });
+      }
+    } catch (err) {
+      toast(err.message, "error");
+    } finally {
+      state.zhiyun.busy = false;
+    }
+  };
+
+  const renderZhiyunSearchModal = () => {
+    const results = asArray(state.zhiyun.searchResults);
+    const rows = state.zhiyun.searchLoading
+      ? `<div class="empty-state" style="padding:34px 10px"><span class="spinner spinner-lg"></span><strong>正在检索课堂原话…</strong></div>`
+      : state.zhiyun.searchError
+        ? `<div class="empty-state" style="padding:28px 10px"><strong>检索失败</strong><span>${esc(state.zhiyun.searchError)}</span></div>`
+        : state.zhiyun.searchQuery && !results.length
+          ? `<div class="empty-state" style="padding:28px 10px"><strong>没有找到匹配的原话</strong><span>换一个关键词，或试试老师常说的术语。</span></div>`
+          : results.length
+            ? `<div class="zy-search-results">${results
+                .map(
+                  (item) => `<button type="button" class="zy-search-result" data-zy-open-result data-lesson-id="${esc(item.lessonId || "")}" data-page="${esc(item.page ?? "")}" data-time="${esc(item.timestampSec ?? "")}">
+                    <span class="zy-search-result-top"><strong>${esc(item.lessonTitle || "课次")}</strong><span>${item.page ? `P.${esc(String(item.page))}` : ""}${item.timestampSec !== null && item.timestampSec !== undefined ? ` · ${esc(fmtDuration(item.timestampSec))}` : ""}</span></span>
+                    <span class="zy-search-result-body">${esc(item.snippet || item.body || "")}</span>
+                  </button>`
+                )
+                .join("")}</div>`
+            : `<div class="empty-state" style="padding:28px 10px"><strong>搜索课堂原话</strong><span>输入老师说过的一句话、术语或页码，结果会定位到讲次、页码和时间点。</span></div>`;
+    openModal(`<div class="modal-card zy-modal zy-search-modal">
+      <div class="modal-header">
+        <div><div class="modal-kicker">原话检索</div><h2 class="modal-title">检索这门课</h2><p class="modal-subtitle">搜 PPT 原文、课堂转写与 AI 要点；结果可直接回到工作台。</p></div>
+        <button type="button" class="icon-btn" data-close-modal aria-label="关闭">${ICONS.close}</button>
+      </div>
+      <div class="modal-body">
+        <form id="zhiyun-search-form" class="zy-search-form">
+          <div class="search-box">${ICONS.search}<input class="input" id="zhiyun-search-input" data-autofocus placeholder="例如：范围基准、老师说过的那句话…" value="${esc(state.zhiyun.searchQuery || "")}" /></div>
+          <button type="submit" class="btn btn-primary btn-sm" ${state.zhiyun.searchLoading ? "disabled" : ""}>检索</button>
+        </form>
+        ${rows}
+      </div>
+    </div>`);
+  };
+
+  const openZhiyunSearch = () => {
+    state.zhiyun.searchQuery = "";
+    state.zhiyun.searchResults = [];
+    state.zhiyun.searchError = "";
+    state.zhiyun.searchLoading = false;
+    renderZhiyunSearchModal();
+  };
+
+  const runZhiyunSearch = async (query) => {
+    const courseId = state.activeCourseId;
+    const q = String(query || "").trim();
+    if (!courseId || !q) return;
+    state.zhiyun.searchQuery = q;
+    state.zhiyun.searchLoading = true;
+    state.zhiyun.searchError = "";
+    renderZhiyunSearchModal();
+    try {
+      const data = await api(
+        `/api/zhiyun/search?courseId=${encodeURIComponent(courseId)}&q=${encodeURIComponent(q)}&limit=30`
+      );
+      state.zhiyun.searchResults = asArray(data.results);
+    } catch (err) {
+      state.zhiyun.searchError = err.message;
+      state.zhiyun.searchResults = [];
+    } finally {
+      state.zhiyun.searchLoading = false;
+      renderZhiyunSearchModal();
+    }
+  };
+
+  const openZhiyunSearchResult = async (button) => {
+    const lessonId = button.dataset.lessonId;
+    if (!lessonId) return;
+    const page = Number(button.dataset.page) || 0;
+    const time = Number(button.dataset.time);
+    closeAllModals();
+    await openLessonStudio(state.activeCourseId, lessonId);
+    let targetPage = page;
+    if (!targetPage && Number.isFinite(time)) {
+      const slides = asArray(pick(state.lessonData && state.lessonData.lesson, "slides"));
+      const matched = slides.find((slide) => {
+        const start = Number(pick(slide, "createdSec", "created_sec")) || 0;
+        const end = Number(pick(slide, "endSec", "end_sec")) || Number.POSITIVE_INFINITY;
+        return time >= start && time <= end;
+      });
+      targetPage = matched ? Number(pick(matched, "page")) : 0;
+    }
+    if (targetPage) {
+      state.activeSlidePage = targetPage;
+      state.slideVisibleLimit = Math.max(40, targetPage + 5);
+      renderAll({ keepScroll: true });
+      requestAnimationFrame(() => {
+        const card = document.getElementById(`slide-card-${targetPage}`);
+        if (card) card.scrollIntoView({ block: "center", behavior: "smooth" });
+      });
+    }
+  };
+
+  const openZhiyunAnnotation = (page) => {
+    const lesson = state.lessonData && state.lessonData.lesson;
+    if (!lesson) return;
+    const notes = pick(lesson, "notes") || {};
+    const manual = pick(notes, "manual") || {};
+    const pageNum = Number(page) || 0;
+    const existing =
+      pageNum > 0
+        ? asArray(pick(manual, "pageNotes")).find((item) => Number(item.page) === pageNum)
+        : null;
+    const value = pageNum > 0 ? (existing && existing.text) || "" : asText(pick(manual, "lectureNote"));
+    openModal(`<div class="modal-card zy-modal">
+      <div class="modal-header"><div><div class="modal-kicker">我的批注</div><h2 class="modal-title">${pageNum > 0 ? `第 ${pageNum} 页` : "本讲"}补充</h2><p class="modal-subtitle">只保存在本机；重新采集不会覆盖。</p></div><button type="button" class="icon-btn" data-close-modal aria-label="关闭">${ICONS.close}</button></div>
+      <div class="modal-body">
+        <form id="zhiyun-annotation-form" data-page="${pageNum}">
+          <textarea class="input" id="zhiyun-annotation-text" data-autofocus rows="6" placeholder="写下你的理解、考点或老师补充…">${esc(value)}</textarea>
+          <input type="hidden" id="zhiyun-annotation-lesson" value="${esc(lesson.id)}" />
+        </form>
+      </div>
+      <div class="modal-footer"><button type="button" class="btn btn-ghost" data-close-modal>取消</button><button type="submit" form="zhiyun-annotation-form" class="btn btn-primary">保存批注</button></div>
+    </div>`);
+  };
+
+  const saveZhiyunAnnotation = async (form) => {
+    const lessonId = (document.getElementById("zhiyun-annotation-lesson") || {}).value || "";
+    const page = Number(form.dataset.page) || 0;
+    const bodyText = (document.getElementById("zhiyun-annotation-text") || {}).value || "";
+    if (!lessonId) return;
+    try {
+      const data = await api(`/api/lessons/${encodeURIComponent(lessonId)}/annotations`, {
+        method: "POST",
+        body: { page, text: bodyText }
+      });
+      if (state.lessonData && state.lessonData.lesson) state.lessonData.lesson = data.lesson;
+      closeAllModals();
+      renderAll({ keepScroll: true });
+      toast("批注已保存", "success");
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  };
+
+  const exportCourseMarkdown = async (courseId) => {
+    try {
+      const data = await api(`/api/courses/${encodeURIComponent(courseId)}/markdown`);
+      downloadText(data.filename, data.markdown, "text/markdown;charset=utf-8");
+      toast("Markdown 已开始下载", "success");
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  };
+
+  const openObsidianExport = (courseId) => {
+    state.zhiyun.exportDir = state.settings.obsidianDir || "";
+    openModal(`<div class="modal-card zy-modal">
+      <div class="modal-header"><div><div class="modal-kicker">导出</div><h2 class="modal-title">导出到 Obsidian</h2><p class="modal-subtitle">生成课程索引与逐讲 Markdown；不覆盖你手写的同名文件。</p></div><button type="button" class="icon-btn" data-close-modal aria-label="关闭">${ICONS.close}</button></div>
+      <div class="modal-body">
+        <form id="zhiyun-obsidian-form" data-course="${esc(courseId)}">
+          <label class="field-label" for="zhiyun-obsidian-dir">Obsidian 库目录</label>
+          <input class="input mono" id="zhiyun-obsidian-dir" data-autofocus placeholder="/Users/you/Documents/Obsidian/Study-Vault" value="${esc(state.zhiyun.exportDir)}" />
+        </form>
+      </div>
+      <div class="modal-footer"><button type="button" class="btn btn-ghost" data-close-modal>取消</button><button type="submit" form="zhiyun-obsidian-form" class="btn btn-primary">导出</button></div>
+    </div>`);
+  };
+
+  const saveObsidianExport = async (form) => {
+    const courseId = form.dataset.course;
+    const vaultDir = ((document.getElementById("zhiyun-obsidian-dir") || {}).value || "").trim();
+    if (!vaultDir) {
+      toast("请填写 Obsidian 库目录", "warn");
+      return;
+    }
+    try {
+      state.zhiyun.exportBusy = true;
+      const data = await api("/api/export/obsidian", {
+        method: "POST",
+        body: { vaultDir, courseIds: [courseId] }
+      });
+      state.settings.obsidianDir = data.vaultDir || vaultDir;
+      try {
+        await api("/api/settings", { method: "PUT", body: { obsidianDir: state.settings.obsidianDir } });
+      } catch {
+        /* 保存目录失败不影响本次导出 */
+      }
+      state.zhiyun.exportBusy = false;
+      closeAllModals();
+      toast(`已导出 ${asArray(data.filesWritten).length} 个文件到 Obsidian`, "success");
+    } catch (err) {
+      state.zhiyun.exportBusy = false;
+      toast(err.message, "error");
+    }
+  };
+
+  /* ========================================================================
      Settings actions
      ======================================================================== */
   const patchSettings = async (patch, options = {}) => {
@@ -7196,6 +7754,52 @@
         return;
       }
 
+      const zyConfirmBtn = closest("[data-zy-confirm], [data-zy-change]");
+      if (zyConfirmBtn) {
+        await discoverZhiyun(zyConfirmBtn.dataset.zyConfirm || zyConfirmBtn.dataset.zyChange);
+        return;
+      }
+
+      if (closest("[data-zy-bind-selected]")) {
+        await bindSelectedZhiyun();
+        return;
+      }
+
+      const zyCollectBtn = closest("[data-zy-collect]");
+      if (zyCollectBtn) {
+        await startZhiyunCollection(zyCollectBtn.dataset.zyCollect);
+        return;
+      }
+
+      if (closest("[data-zy-search]")) {
+        openZhiyunSearch();
+        return;
+      }
+
+      const zyResultBtn = closest("[data-zy-open-result]");
+      if (zyResultBtn) {
+        await openZhiyunSearchResult(zyResultBtn);
+        return;
+      }
+
+      const zyExportMdBtn = closest("[data-zy-export-md]");
+      if (zyExportMdBtn) {
+        await exportCourseMarkdown(zyExportMdBtn.dataset.zyExportMd);
+        return;
+      }
+
+      const zyExportObBtn = closest("[data-zy-export-obsidian]");
+      if (zyExportObBtn) {
+        openObsidianExport(zyExportObBtn.dataset.zyExportObsidian);
+        return;
+      }
+
+      const zyAnnotateBtn = closest("[data-zy-annotate]");
+      if (zyAnnotateBtn) {
+        openZhiyunAnnotation(zyAnnotateBtn.dataset.zyAnnotate);
+        return;
+      }
+
       const studioBtn = closest("[data-open-studio]");
       if (studioBtn) {
         const [courseId, lessonId] = studioBtn.dataset.openStudio.split("|");
@@ -7368,6 +7972,22 @@
     document.addEventListener("submit", async (event) => {
       const form = event.target;
       if (!(form instanceof HTMLFormElement)) return;
+      if (form.id === "zhiyun-search-form") {
+        event.preventDefault();
+        const input = document.getElementById("zhiyun-search-input");
+        await runZhiyunSearch(input ? input.value : "");
+        return;
+      }
+      if (form.id === "zhiyun-annotation-form") {
+        event.preventDefault();
+        await saveZhiyunAnnotation(form);
+        return;
+      }
+      if (form.id === "zhiyun-obsidian-form") {
+        event.preventDefault();
+        await saveObsidianExport(form);
+        return;
+      }
       if (form.id === "tt-import-form") {
         event.preventDefault();
         await submitTimetableImport();
@@ -7458,6 +8078,7 @@
 
       await refreshCourses();
       await Promise.all([loadAllCourseDetails(), refreshAssignments()]);
+      resumeZhiyunPolling();
       await applyHashRoute();
       renderAll({ resetScroll: true });
       if (state.view === "copilot") await loadCopilotHistory();

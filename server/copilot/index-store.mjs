@@ -161,6 +161,9 @@ function pushDoc(docs, doc) {
     lessonTitle: doc.lessonTitle ? String(doc.lessonTitle) : '',
     page: Number.isFinite(doc.page) ? doc.page : null,
     timestampSec: Number.isFinite(doc.timestampSec) ? doc.timestampSec : null,
+    endSec: Number.isFinite(doc.endSec) ? doc.endSec : null,
+    source: String(doc.source || ''),
+    confidence: doc.confidence ?? null,
     replayUrl: String(doc.replayUrl || ''),
     title,
     body
@@ -297,7 +300,8 @@ export function createKnowledgeIndex(db) {
           const slideLines = [];
           if (slide.title) slideLines.push(`页码标题：${slide.title}`);
           if (bullets.length) slideLines.push(`PPT 要点：\n${bullets.map((item) => `- ${item}`).join('\n')}`);
-          if (slide.teacherNote) slideLines.push(`老师口述补充：${asText(slide.teacherNote)}`);
+          const pageNote = asText(slide.aiNote || slide.teacherNote);
+          if (pageNote) slideLines.push(`AI 整理要点：${pageNote}`);
           if (slide.asrExcerpt) slideLines.push(`课堂原话摘录：${asText(slide.asrExcerpt)}`);
           const startSec = Number(slide.createdSec ?? slide.startSec);
           pushDoc(docs, {
@@ -323,14 +327,20 @@ export function createKnowledgeIndex(db) {
           const text = asText(chunk.text).trim();
           if (!text) return;
           const startSec = Number(chunk.startSec);
+          const endSec = Number(chunk.endSec);
+          const citationId = asText(chunk.citationId) || `asr:${lesson.id}:${index}`;
           pushDoc(docs, {
-            id: `asr:${lesson.id}:${index}`,
+            id: citationId,
             docType: 'asr',
             courseId: lesson.course_id,
             courseName,
             lessonId: lesson.id,
             lessonTitle: lesson.title,
+            page: chunk.page === null || chunk.page === undefined ? null : Number(chunk.page),
             timestampSec: Number.isFinite(startSec) ? startSec : null,
+            endSec: Number.isFinite(endSec) ? endSec : null,
+            source: chunk.source || 'zhiyun',
+            confidence: chunk.confidence ?? null,
             replayUrl: lesson.replay_url || '',
             title: `${lesson.title} · 语音识别 第 ${index + 1} 段`,
             body: text
@@ -406,6 +416,9 @@ export function createKnowledgeIndex(db) {
           lessonTitle: doc.lessonTitle,
           page: doc.page,
           timestampSec: doc.timestampSec,
+          endSec: doc.endSec,
+          source: doc.source,
+          confidence: doc.confidence,
           replayUrl: doc.replayUrl,
           title: doc.title,
           snippet: snippetOf(doc.body)
@@ -563,6 +576,9 @@ export function createKnowledgeIndex(db) {
       lessonTitle: found.lessonTitle || '',
       page: found.page ?? null,
       timestampSec: found.timestampSec ?? null,
+      endSec: found.endSec ?? null,
+      source: found.source || '',
+      confidence: found.confidence ?? null,
       replayUrl: found.replayUrl || '',
       title: found.title || '',
       snippet: found.snippet || snippetOf(found.body),

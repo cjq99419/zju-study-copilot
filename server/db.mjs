@@ -99,6 +99,9 @@ export function openDatabase(dataDir){
    lecturer TEXT NOT NULL DEFAULT '',
    zhiyun_course_id TEXT NOT NULL DEFAULT '',
    zhiyun_sub_id TEXT NOT NULL DEFAULT '',
+   zhiyun_binding_id TEXT NOT NULL DEFAULT '',
+   media_hash TEXT NOT NULL DEFAULT '',
+   collected_at TEXT NOT NULL DEFAULT '',
    replay_url TEXT NOT NULL DEFAULT '',
    asr_status TEXT NOT NULL DEFAULT 'none', -- 'none' | 'pending' | 'ready' | 'unavailable'
    ppt_status TEXT NOT NULL DEFAULT 'none', -- 'none' | 'ready' | 'unavailable'
@@ -110,6 +113,43 @@ export function openDatabase(dataDir){
    updated_at TEXT NOT NULL
   );
   CREATE INDEX IF NOT EXISTS idx_lessons_course ON lessons(course_id, date, index_num);
+
+  CREATE TABLE IF NOT EXISTS zhiyun_bindings(
+   id TEXT PRIMARY KEY,
+   course_id TEXT NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+   zhiyun_course_id TEXT NOT NULL,
+   section_key TEXT NOT NULL DEFAULT '',
+   teacher_signature TEXT NOT NULL DEFAULT '',
+   title TEXT NOT NULL DEFAULT '',
+   teacher TEXT NOT NULL DEFAULT '',
+   confidence REAL NOT NULL DEFAULT 0,
+   source TEXT NOT NULL DEFAULT 'auto', -- 'auto' | 'manual'
+   status TEXT NOT NULL DEFAULT 'active', -- 'active' | 'replaced' | 'inactive'
+   last_collected_at TEXT NOT NULL DEFAULT '',
+   created_at TEXT NOT NULL,
+   updated_at TEXT NOT NULL
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_zhiyun_active_course
+    ON zhiyun_bindings(course_id) WHERE status = 'active';
+
+  CREATE TABLE IF NOT EXISTS collection_jobs(
+   id TEXT PRIMARY KEY,
+   course_id TEXT NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+   binding_id TEXT NOT NULL DEFAULT '',
+   mode TEXT NOT NULL DEFAULT 'update', -- 'new' | 'update' | 'full'
+   status TEXT NOT NULL DEFAULT 'queued', -- queued | running | success | partial | failed
+   stage TEXT NOT NULL DEFAULT '',
+   total INTEGER NOT NULL DEFAULT 0,
+   done INTEGER NOT NULL DEFAULT 0,
+   cursor TEXT NOT NULL DEFAULT '',
+   details_json TEXT NOT NULL DEFAULT '{}',
+   error TEXT NOT NULL DEFAULT '',
+   created_at TEXT NOT NULL,
+   started_at TEXT NOT NULL DEFAULT '',
+   finished_at TEXT NOT NULL DEFAULT '',
+   updated_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_collection_jobs_course ON collection_jobs(course_id, created_at);
 
   CREATE TABLE IF NOT EXISTS assignments(
    id TEXT PRIMARY KEY,
@@ -179,6 +219,21 @@ export function openDatabase(dataDir){
    doc_type UNINDEXED
   );
  `);
+
+ // 兼容旧库：新增列只在缺列时执行一次。
+ const lessonColumns = new Set(
+   db.prepare('PRAGMA table_info(lessons)').all().map((row) => String(row.name))
+ );
+ for (const [name, definition] of [
+   ['zhiyun_binding_id', "TEXT NOT NULL DEFAULT ''"],
+   ['media_hash', "TEXT NOT NULL DEFAULT ''"],
+   ['collected_at', "TEXT NOT NULL DEFAULT ''"]
+ ]) {
+   if (!lessonColumns.has(name)) {
+     db.exec(`ALTER TABLE lessons ADD COLUMN ${name} ${definition}`);
+   }
+ }
+
  return db;
 }
 

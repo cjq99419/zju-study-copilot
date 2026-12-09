@@ -26,6 +26,8 @@ import { openDatabase, createSettingsStore } from './db.mjs';
 import { createVault } from './vault.mjs';
 import { createSyncEngine } from './zju/sync-engine.mjs';
 import { createTimetableImporter } from './zju/timetable-import.mjs';
+import { createZhiyunBindingService } from './zju/zhiyun-binding.mjs';
+import { createZhiyunCollector } from './zju/zhiyun-collector.mjs';
 import { createLlmStore } from './llm/config.mjs';
 import { testModelConnection } from './llm/client.mjs';
 import { reconcileSchedulesFromRemarks } from './llm/schedule-reconciler.mjs';
@@ -138,6 +140,9 @@ function mapLesson(row) {
     lecturer: row.lecturer || '',
     zhiyunCourseId: row.zhiyun_course_id || '',
     zhiyunSubId: row.zhiyun_sub_id || '',
+    zhiyunBindingId: row.zhiyun_binding_id || '',
+    mediaHash: row.media_hash || '',
+    collectedAt: row.collected_at || '',
     replayUrl: row.replay_url || '',
     asrStatus: row.asr_status || 'none',
     pptStatus: row.ppt_status || 'none',
@@ -346,18 +351,22 @@ export function createAppApi({
   function courseWithCounts(row) {
     const course = mapCourse(row);
     if (!course) return null;
+    // 只统计当前生效课堂的讲次，避免重新绑定后旧平行班把计数撑大。
+    let visible = [];
+    try {
+      visible = visibleLessons(row.id);
+    } catch {
+      visible = db.prepare('SELECT * FROM lessons WHERE course_id = ?').all(row.id);
+    }
     return {
       ...course,
-      lessonCount: count('SELECT COUNT(*) AS c FROM lessons WHERE course_id = ?', row.id),
+      lessonCount: visible.length,
       pendingAssignmentCount: count(
         'SELECT COUNT(*) AS c FROM assignments WHERE course_id = ? AND completed = 0',
         row.id
       ),
       materialCount: count('SELECT COUNT(*) AS c FROM materials WHERE course_id = ?', row.id),
-      alignedLessonCount: count(
-        "SELECT COUNT(*) AS c FROM lessons WHERE course_id = ? AND note_status = 'ready'",
-        row.id
-      )
+      alignedLessonCount: visible.filter((lesson) => lesson.note_status === 'ready').length
     };
   }
 
@@ -422,10 +431,12 @@ export function createAppApi({
     const course = db.prepare('SELECT * FROM courses WHERE id = ?').get(lesson.course_id);
     if (!course) throw httpError('课程不存在', 404);
 
-    const model = llmStore.resolveForRole('align');
+    const model =
+      llmStore.resolveForRole('align') ||
+      (text(lesson.zhiyun_binding_id) ? timetableImporter.getActiveModel() : null);
     if (!model) {
       throw httpError(
-        '尚未配置用于笔记对齐的模型，请先在设置中绑定一个 OpenAI 或 Anthropic 模型。',
+        '尚未配置可用的 AI 模型，请先在右上角设置中配置模型。',
         503
       );
     }
@@ -479,6 +490,36 @@ export function createAppApi({
     builtinModel: timetableBuiltinModel
   });
 
+  const zhiyunBinding = createZhiyunBindingService({ db, vault, fetchImpl });
+  const zhiyunCollector = createZhiyunCollector({
+    db,
+    vault,
+    bindingService: zhiyunBinding,
+    settingsStore,
+    fetchImpl,
+    resolveModel: () => llmStore.resolveForRole('align') || timetableImporter.getActiveModel(),
+    onAfterChange: () => knowledgeIndex.rebuild()
+  });
+
+  function activeZhiyunBinding(courseId) {
+    return zhiyunBinding.getActiveBinding(courseId);
+  }
+
+  function visibleLessonRow(row, binding) {
+    if (!binding) return true;
+    if (row.zhiyun_binding_id === binding.id) return true;
+    if (row.zhiyun_binding_id) return false;
+    // 兼容旧同步导入的课次：没有绑定 ID 的旧数据，只显示同课堂或纯手动课次。
+    return !row.zhiyun_course_id || row.zhiyun_course_id === binding.zhiyunCourseId;
+  }
+
+  function visibleLessons(courseId, binding = activeZhiyunBinding(courseId)) {
+    const rows = db
+      .prepare('SELECT * FROM lessons WHERE course_id = ? ORDER BY date, index_num')
+      .all(String(courseId || ''));
+    return rows.filter((row) => visibleLessonRow(row, binding));
+  }
+
   /* ------------------------------ 路由 ------------------------------ */
 
   const routes = [];
@@ -497,7 +538,11 @@ export function createAppApi({
       syncLogs: recentSyncLogs(15),
       indexStats: knowledgeIndex.stats(),
       counts: counts(),
-      timetable: timetableImporter.getConfig()
+      timetable: timetableImporter.getConfig(),
+      zhiyun: {
+        bindings: zhiyunBinding.listBindings(),
+        jobs: zhiyunCollector.listJobs()
+      }
     });
   });
 
@@ -525,6 +570,85 @@ export function createAppApi({
     sendJson(res, 200, { ok: true, timetable: config });
   });
 
+  route('GET', /^\/api\/zhiyun\/overview$/, async ({ res }) => {
+    sendJson(res, 200, {
+      ok: true,
+      bindings: zhiyunBinding.listBindings(),
+      jobs: zhiyunCollector.listJobs()
+    });
+  });
+
+  route('POST', /^\/api\/zhiyun\/discover$/, async ({ req, res }) => {
+    const body = await readJson(req);
+    const course = requireCourse(text(body.courseId || body.course_id));
+    const result = await zhiyunBinding.discover(course.id);
+    sendJson(res, 200, result);
+  });
+
+  route('POST', /^\/api\/zhiyun\/bind$/, async ({ req, res }) => {
+    const body = await readJson(req);
+    const course = requireCourse(text(body.courseId || body.course_id));
+    const result = zhiyunBinding.bind(course.id, body);
+    sendJson(res, 200, result);
+  });
+
+  route('POST', /^\/api\/zhiyun\/unbind$/, async ({ req, res }) => {
+    const body = await readJson(req);
+    const course = requireCourse(text(body.courseId || body.course_id));
+    sendJson(res, 200, zhiyunBinding.unbind(course.id));
+  });
+
+  route('POST', /^\/api\/zhiyun\/collect$/, async ({ req, res }) => {
+    const body = await readJson(req);
+    const course = requireCourse(text(body.courseId || body.course_id));
+    const result = await zhiyunCollector.startCollection(course.id, {
+      mode: text(body.mode) || 'update'
+    });
+    sendJson(res, 200, result);
+  });
+
+  route('GET', /^\/api\/zhiyun\/jobs$/, async ({ res, url }) => {
+    const courseId = text(url.searchParams.get('courseId'));
+    if (courseId) requireCourse(courseId);
+    sendJson(res, 200, {
+      ok: true,
+      jobs: zhiyunCollector.listJobs(courseId),
+      bindings: zhiyunBinding.listBindings(courseId ? [courseId] : [])
+    });
+  });
+
+  route('GET', /^\/api\/zhiyun\/jobs\/([^/]+)$/, async ({ res, params }) => {
+    const job = zhiyunCollector.getJob(decodeSegment(params[0]));
+    if (!job) throw httpError('采集任务不存在', 404);
+    const course = requireCourse(job.courseId);
+    sendJson(res, 200, {
+      ok: true,
+      job,
+      course: mapCourse(course),
+      binding: activeZhiyunBinding(course.id)
+    });
+  });
+
+  route('GET', /^\/api\/zhiyun\/search$/, async ({ res, url }) => {
+    const courseId = text(url.searchParams.get('courseId'));
+    const course = requireCourse(courseId);
+    const query = text(url.searchParams.get('q'));
+    if (!query) {
+      sendJson(res, 200, { ok: true, query: '', results: [], total: 0 });
+      return;
+    }
+    const visibleIds = new Set(visibleLessons(course.id).map((lesson) => lesson.id));
+    const found = knowledgeIndex.search({
+      query,
+      courseIds: [course.id],
+      limit: Math.min(Math.max(Number(url.searchParams.get('limit')) || 20, 1), 50)
+    });
+    const results = found.results.filter(
+      (item) => !item.lessonId || visibleIds.has(item.lessonId)
+    );
+    sendJson(res, 200, { ok: true, query: found.query, results, total: results.length });
+  });
+
   route('POST', /^\/api\/local-data\/clear$/, async ({ res }) => {
     db.exec('BEGIN');
     try {
@@ -532,7 +656,9 @@ export function createAppApi({
         DELETE FROM copilot_messages;
         DELETE FROM materials;
         DELETE FROM assignments;
+        DELETE FROM collection_jobs;
         DELETE FROM lessons;
+        DELETE FROM zhiyun_bindings;
         DELETE FROM courses;
         DELETE FROM sync_logs;
       `);
@@ -860,9 +986,7 @@ export function createAppApi({
 
   route('GET', /^\/api\/courses\/([^/]+)\/markdown$/, async ({ res, params }) => {
     const course = requireCourse(decodeSegment(params[0]));
-    const lessons = db
-      .prepare('SELECT * FROM lessons WHERE course_id = ? ORDER BY date, index_num')
-      .all(course.id);
+    const lessons = visibleLessons(course.id);
     const assignments = db
       .prepare(
         "SELECT * FROM assignments WHERE course_id = ? ORDER BY CASE WHEN due_date = '' THEN 1 ELSE 0 END, due_date, due_time"
@@ -880,9 +1004,7 @@ export function createAppApi({
 
   route('GET', /^\/api\/courses\/([^/]+)$/, async ({ res, params }) => {
     const course = requireCourse(decodeSegment(params[0]));
-    const lessons = db
-      .prepare('SELECT * FROM lessons WHERE course_id = ? ORDER BY date, index_num')
-      .all(course.id);
+    const lessons = visibleLessons(course.id);
     const assignments = db
       .prepare(
         `SELECT a.*, c.name AS course_name, c.color AS course_color, l.title AS lesson_title
@@ -1040,6 +1162,32 @@ export function createAppApi({
       analysis,
       assignments: assignments.map(mapAssignment)
     });
+  });
+
+  route('POST', /^\/api\/lessons\/([^/]+)\/annotations$/, async ({ req, res, params }) => {
+    const lesson = requireLesson(decodeSegment(params[0]));
+    const body = await readJson(req);
+    const page = Number(body.page);
+    const bodyText = text(body.text).slice(0, 4000);
+    const notes = parseJson(lesson.notes_json, {});
+    const manual = notes && typeof notes.manual === 'object' && notes.manual ? notes.manual : {};
+    const pageNotes = Array.isArray(manual.pageNotes) ? manual.pageNotes : [];
+    if (Number.isFinite(page) && page > 0) {
+      const next = pageNotes.filter((item) => Number(item.page) !== page);
+      if (bodyText) next.push({ page, text: bodyText, updatedAt: new Date().toISOString() });
+      manual.pageNotes = next.sort((a, b) => Number(a.page) - Number(b.page));
+    } else {
+      manual.lectureNote = bodyText;
+    }
+    manual.updatedAt = new Date().toISOString();
+    notes.manual = manual;
+    db.prepare('UPDATE lessons SET notes_json = ?, updated_at = ? WHERE id = ?').run(
+      JSON.stringify(notes),
+      new Date().toISOString(),
+      lesson.id
+    );
+    const updated = db.prepare('SELECT * FROM lessons WHERE id = ?').get(lesson.id);
+    sendJson(res, 200, { ok: true, lesson: mapLesson(updated), manual });
   });
 
   route('GET', /^\/api\/lessons\/([^/]+)$/, async ({ res, params }) => {
@@ -1536,6 +1684,8 @@ export function createAppApi({
     syncEngine,
     copilot,
     timetableImporter,
+    zhiyunBinding,
+    zhiyunCollector,
     dataDir: resolvedDataDir
   };
 }

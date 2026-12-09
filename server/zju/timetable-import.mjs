@@ -697,6 +697,7 @@ export function createTimetableImporter({
     getConfig,
     saveModel,
     importTimetable,
+    getActiveModel: () => activeModel(),
     close,
     _challengeCount: () => challengeJars.size,
   };
