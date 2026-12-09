@@ -27,7 +27,6 @@ import {
   fetchYjsyCalendar,
   fetchYjsyTimetable,
 } from '../server/zju/yjsy.mjs';
-import {fetchZdbkTimetable, parseSelectedOption} from '../server/zju/zdbk.mjs';
 import {
   authenticateZhiyun,
   bucketAsrToSlides,
@@ -809,133 +808,6 @@ describe('yjsy adapter', () => {
     ]);
     const courses = await fetchYjsyTimetable(new CookieJar(), {fetchImpl});
     assert.deepEqual(courses, []);
-  });
-});
-
-// ---------------------------------------------------------------------------
-// zdbk.mjs
-// ---------------------------------------------------------------------------
-
-const ZDBK_INDEX_HTML = `
-  <select name="xnm" id="xnm">
-    <option value="2025">2025-2026</option>
-    <option value="2026" selected>2026-2027</option>
-  </select>
-  <select name="xqm" id="xqm">
-    <option value="1">秋</option>
-    <option value="2">春</option>
-    <option value="3" selected>夏</option>
-  </select>
-`;
-
-describe('zdbk adapter', () => {
-  it('detects the default xnm/xqm from the index page', () => {
-    assert.equal(parseSelectedOption(ZDBK_INDEX_HTML, 'xnm'), '2026');
-    assert.equal(parseSelectedOption(ZDBK_INDEX_HTML, 'xqm'), '3');
-    assert.equal(parseSelectedOption('<div></div>', 'xnm'), '');
-  });
-
-  it('parses kbList into the shared normalized course shape', async () => {
-    const fetchImpl = routedFetch([
-      [(url, init) => url.includes('/cas/login') && init.method !== 'POST', response({status: 200, body: 'cas'})],
-      ['/xskbcx_cxXskbcxIndex.html', response({status: 200, body: ZDBK_INDEX_HTML})],
-      [
-        (url, init) => url.includes('/xskbcx_cxXsKb.html') && init.method === 'POST',
-        response({
-          json: {
-            kbList: [
-              {
-                xkkh: 'XK-001',
-                kcb: 'MATH1001',
-                xqj: '2',
-                djj: '3-4',
-                skcd: '2',
-                xxq: '紫金港',
-                dsz: '2',
-                kcmc: '概率论与数理统计',
-                xm: '周教授',
-                jsmc: '西2-205',
-              },
-            ],
-          },
-        }),
-      ],
-    ]);
-
-    const result = await fetchZdbkTimetable(new CookieJar(), {
-      academicYear: 2026,
-      fetchImpl,
-    });
-
-    assert.equal(result.emptyResponse, false);
-    assert.equal(result.xnm, '2026');
-    assert.equal(result.xqm, '3');
-    assert.equal(result.courses.length, 1);
-
-    const [course] = result.courses;
-    assert.equal(course.source, 'zdbk');
-    assert.equal(course.sourceId, 'XK-001');
-    assert.equal(course.code, 'MATH1001');
-    assert.equal(course.name, '概率论与数理统计');
-    assert.equal(course.teacher, '周教授');
-    assert.equal(course.campus, '紫金港');
-    assert.equal(course.location, '西2-205');
-    assert.deepEqual(course.schedule[0], {
-      dayOfWeek: 2,
-      startPeriod: 3,
-      endPeriod: 4,
-      startTime: '10:00',
-      endTime: '11:35',
-      weeks: [],
-      oddEven: '双周',
-      room: '西2-205',
-      termLabel: '夏',
-      rawText: '西2-205',
-    });
-
-    const post = findCall(fetchImpl, (url, init) => url.includes('/xskbcx_cxXsKb.html'));
-    assert.equal(new URLSearchParams(post.init.body).get('xnm'), '2026');
-    assert.equal(new URLSearchParams(post.init.body).get('xqm'), '3');
-  });
-
-  it('honours an explicit semesterCode without warming up', async () => {
-    const fetchImpl = routedFetch([
-      [(url, init) => url.includes('/cas/login'), response({status: 200, body: 'cas'})],
-      [
-        (url, init) => url.includes('/xskbcx_cxXsKb.html') && init.method === 'POST',
-        response({json: {kbList: []}}),
-      ],
-    ]);
-
-    const result = await fetchZdbkTimetable(new CookieJar(), {
-      semesterCode: '2026-2027-2',
-      fetchImpl,
-    });
-
-    assert.equal(result.xnm, '2026');
-    assert.equal(result.xqm, '2');
-    assert.equal(
-      fetchImpl.calls.some((call) => call.url.includes('xskbcxIndex')),
-      false,
-    );
-  });
-
-  it('flags an empty kbList instead of pretending the student has no courses', async () => {
-    const fetchImpl = routedFetch([
-      [(url, init) => url.includes('/cas/login'), response({status: 200, body: 'cas'})],
-      ['/xskbcx_cxXskbcxIndex.html', response({status: 200, body: ZDBK_INDEX_HTML})],
-      [
-        (url, init) => url.includes('/xskbcx_cxXsKb.html') && init.method === 'POST',
-        response({json: {kbList: []}}),
-      ],
-    ]);
-
-    const result = await fetchZdbkTimetable(new CookieJar(), {
-      academicYear: 2026,
-      fetchImpl,
-    });
-    assert.equal(result.emptyResponse, true);
-    assert.deepEqual(result.courses, []);
   });
 });
 
@@ -2044,57 +1916,6 @@ describe('sync engine', () => {
 
       // Nothing is written to courses when authentication is incomplete.
       assert.equal(ctx.db.prepare('SELECT COUNT(*) AS n FROM courses').get().n, 0);
-    } finally {
-      ctx.dispose();
-    }
-  });
-
-  it('keeps local courses when the zdbk timetable returns an empty list', async () => {
-    const ctx = tempContext();
-    try {
-      ctx.vault.setCookies([
-        {
-          name: 'iPlanetDirectoryPro',
-          value: 'existing',
-          domain: 'zju.edu.cn',
-          path: '/',
-          hostOnly: false,
-        },
-      ]);
-      createSettingsStore(ctx.db).update({identityType: 'zdbk'});
-      matchAndMergeCourses(ctx.db, [
-        {
-          source: 'zdbk',
-          sourceId: 'OLD1',
-          name: '已有课程',
-          teacher: '林教授',
-          semester: '2026 夏',
-        },
-      ]);
-
-      const fetchImpl = routedFetch([
-        [(url, init) => url.includes('/cas/login'), response({status: 200, body: 'cas'})],
-        ['/xskbcx_cxXskbcxIndex.html', response({status: 200, body: ZDBK_INDEX_HTML})],
-        [
-          (url, init) => url.includes('/xskbcx_cxXsKb.html') && init.method === 'POST',
-          response({json: {kbList: []}}),
-        ],
-      ]);
-      const engine = createSyncEngine({db: ctx.db, vault: ctx.vault, fetchImpl});
-      const result = await engine.runSync({
-        sources: {jw: true, courses: false, zhiyun: false},
-      });
-
-      assert.equal(result.ok, true);
-      assert.equal(result.warnings.length, 1);
-      assert.match(result.warnings[0], /空列表/);
-      const rows = ctx.db.prepare('SELECT * FROM courses').all();
-      assert.equal(rows.length, 1);
-      assert.equal(rows[0].name, '已有课程');
-      assert.equal(result.stats.jwCourses, 0);
-
-      const log = ctx.db.prepare('SELECT * FROM sync_logs WHERE id = ?').get(result.logId);
-      assert.equal(log.status, 'partial');
     } finally {
       ctx.dispose();
     }

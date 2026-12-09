@@ -16,7 +16,6 @@ import {randomUUID} from 'node:crypto';
 import {CookieJar, redactSecrets} from './http-client.mjs';
 import {ensureZjuamSession, loginZjuam} from './zjuam.mjs';
 import {authenticateYjsy, fetchYjsyCalendar, fetchYjsyTimetable} from './yjsy.mjs';
-import {fetchZdbkTimetable} from './zdbk.mjs';
 import {
   authenticateZhiyun,
   bucketAsrToSlides,
@@ -569,41 +568,28 @@ export function createSyncEngine({
         };
       }
 
-      // Step 2: academic system timetable.
+      // Step 2: graduate academic system timetable (yjsy).
       if (mergedSources.jw) {
-        progress('timetable', 20, '同步教务课表');
+        progress('timetable', 20, '同步研究生教务课表');
         try {
-          const identityType = settings.identityType === 'zdbk' ? 'zdbk' : 'yjsy';
-          let incoming = [];
-          if (identityType === 'zdbk') {
-            const timetable = await fetchZdbkTimetable(jar, {
-              academicYear: settings.academicYear,
-              fetchImpl,
-            });
-            incoming = timetable.courses || [];
-            if (timetable.emptyResponse && !incoming.length) {
-              warnings.push('教务课表返回空列表（可能正在选课维护），未覆盖本地课程。');
-            }
-          } else {
-            const auth = await authenticateYjsy(jar, {fetchImpl});
-            if (!auth.ok) throw new Error(auth.message || '研究生教务登录失败');
-            const calendar = await fetchYjsyCalendar(jar, {
-              academicYear: settings.academicYear,
-              token: auth.token,
-              fetchImpl,
-            }).catch(() => null);
-            if (calendar && Array.isArray(calendar.terms) && calendar.terms.length) {
-              settingsStore.update({academicCalendar: calendar});
-            }
-            const timetable = await fetchYjsyTimetable(jar, {
-              academicYear: settings.academicYear,
-              token: auth.token,
-              fetchImpl,
-            });
-            incoming = Array.isArray(timetable)
-              ? timetable
-              : timetable.courses || [];
+          const auth = await authenticateYjsy(jar, {fetchImpl});
+          if (!auth.ok) throw new Error(auth.message || '研究生教务登录失败');
+          const calendar = await fetchYjsyCalendar(jar, {
+            academicYear: settings.academicYear,
+            token: auth.token,
+            fetchImpl,
+          }).catch(() => null);
+          if (calendar && Array.isArray(calendar.terms) && calendar.terms.length) {
+            settingsStore.update({academicCalendar: calendar});
           }
+          const timetable = await fetchYjsyTimetable(jar, {
+            academicYear: settings.academicYear,
+            token: auth.token,
+            fetchImpl,
+          });
+          const incoming = Array.isArray(timetable)
+            ? timetable
+            : timetable.courses || [];
 
           if (incoming.length) {
             const mapping = matchAndMergeCourses(db, incoming);

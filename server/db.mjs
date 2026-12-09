@@ -3,7 +3,7 @@ import {mkdirSync,chmodSync} from 'node:fs';
 import path from 'node:path';
 
 export const DEFAULT_APP_SETTINGS=Object.freeze({
- identityType:'yjsy', // 'yjsy' (graduate) | 'zdbk' (undergraduate)
+ identityType:'yjsy', // 'yjsy' (graduate)
  sources:{jw:true,zhiyun:true,courses:false},
  syncSchedule:'manual', // 'manual' | 'after30m' | 'nightly'
  autoAlignNotes:true,
@@ -76,7 +76,7 @@ export function openDatabase(dataDir){
    location TEXT NOT NULL DEFAULT '',
    credits REAL,
    color TEXT NOT NULL DEFAULT '#1D5BBF',
-   source_ids TEXT NOT NULL DEFAULT '{}', -- JSON {yjsy, zdbk, zhiyun, courses}
+   source_ids TEXT NOT NULL DEFAULT '{}', -- JSON {yjsy, zhiyun, courses}
    schedule_json TEXT NOT NULL DEFAULT '[]', -- JSON [{dayOfWeek, startPeriod, endPeriod, startTime, endTime, weeks, room, termLabel}]
    rules_json TEXT NOT NULL DEFAULT '{}', -- JSON {attendance, assessment, submission, notes, links}
    source_locked INTEGER NOT NULL DEFAULT 0,

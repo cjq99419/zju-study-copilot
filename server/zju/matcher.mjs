@@ -321,9 +321,9 @@ function mergeCourse(db, row, incoming, {now, source, sourceId}) {
     return row;
   }
 
-  // Academic timetable (yjsy/zdbk) is authoritative for course metadata and schedule;
+  // Graduate timetable (yjsy) is authoritative for course metadata and schedule;
   // Zhiyun only links its sourceId and fills missing fields, never overwriting timetable data.
-  const hasAuthoritativeJw = Boolean(row.source_ids?.yjsy || row.source_ids?.zdbk);
+  const hasAuthoritativeJw = Boolean(row.source_ids?.yjsy);
   const isNonAuthoritativeZhiyun = source === 'zhiyun' && hasAuthoritativeJw;
 
   const schedule = isNonAuthoritativeZhiyun

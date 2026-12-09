@@ -736,7 +736,7 @@
     if (identity) {
       const configured = Boolean(state.vault && state.vault.configured);
       const masked = (state.vault && state.vault.usernameMasked) || "";
-      const identityLabel = state.settings.identityType === "zdbk" ? "本科生 (zdbk)" : "研究生 (yjsy)";
+      const identityLabel = "研究生 (yjsy)";
       identity.innerHTML = `
         <span class="identity-avatar">浙</span>
         <div class="local-identity-text">
@@ -789,7 +789,7 @@
       const sources = state.settings.sources || {};
       const dotClass = (enabled) => (!enabled ? "is-off" : state.syncRunning ? "is-syncing" : "");
       const configured = Boolean(state.vault && state.vault.configured);
-      const jwName = state.settings.identityType === "zdbk" ? "本科教务" : "研究生教务";
+      const jwName = "研究生教务";
       const lastLog = state.syncLogs[0];
       const lastLabel = lastLog
         ? `${relativeTime(pick(lastLog, "startedAt", "started_at") || "") || "—"}`
@@ -1787,9 +1787,7 @@
       <div class="page-header">
         <div>
           <h1 class="page-title">课表与日程</h1>
-          <p class="page-subtitle">课表来自 ${
-            state.settings.identityType === "zdbk" ? "本科教务系统 (zdbk)" : "研究生教务系统 (yjsy)"
-          }${
+          <p class="page-subtitle">课表来自研究生教务系统 (yjsy)${
             officialTerm && officialTerm.startDate
               ? ` · 官方教学周历第 1 周起自 ${esc(officialTerm.startDate)}（共 ${esc(officialTerm.totalWeeks || 18)} 周）`
               : ""
@@ -3083,14 +3081,6 @@
           }
 
           <div class="field-group">
-            <div class="field-label">培养层次 / 教务系统</div>
-            <div class="pill-tabs" style="width:fit-content">
-              <button type="button" class="pill-tab ${settings.identityType === "zdbk" ? "" : "is-active"}" data-set-identity="yjsy">研究生 (yjsy)</button>
-              <button type="button" class="pill-tab ${settings.identityType === "zdbk" ? "is-active" : ""}" data-set-identity="zdbk">本科生 (zdbk)</button>
-            </div>
-          </div>
-
-          <div class="field-group">
             <label class="field-label" for="set-student-id">统一身份认证学号</label>
             <input id="set-student-id" class="input mono" placeholder="如 22500001" autocomplete="username" value="${esc(state.accountDraft.studentId || "")}" />
           </div>
@@ -3117,7 +3107,7 @@
           <h3 class="settings-card-title">数据源与自动同步</h3>
           <p class="settings-card-desc">选择同步哪些学校系统。关闭某源不会删除已经同步到本机的内容。</p>
           ${[
-            { key: "jw", title: settings.identityType === "zdbk" ? "本科教务课表 (zdbk)" : "研究生教务课表 (yjsy)", sub: "课程、官方教学周历、时间、地点、教师与教务备注" },
+            { key: "jw", title: "研究生教务课表 (yjsy)", sub: "课程、官方教学周历、时间、地点、教师与教务备注" },
             { key: "zhiyun", title: "智云课堂 (PPT 与 ASR)", sub: "每讲回放链接、课件与语音转写" }
           ]
             .map(
@@ -3629,14 +3619,6 @@
                   </div>`
                 : ""
             }
-
-            <div class="field-group">
-              <div class="field-label">学生身份（决定教务课表接口）</div>
-              <div class="pill-tabs" style="width:fit-content">
-                <button type="button" class="pill-tab ${ob.identityType === "zdbk" ? "" : "is-active"}" data-ob-identity="yjsy">研究生 (yjsy)</button>
-                <button type="button" class="pill-tab ${ob.identityType === "zdbk" ? "is-active" : ""}" data-ob-identity="zdbk">本科生 (zdbk)</button>
-              </div>
-            </div>
 
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
               <div class="field-group">
@@ -4833,7 +4815,7 @@
     try {
       const data = await api("/api/zju/credentials", {
         method: "PUT",
-        body: { username, password, identityType: state.settings.identityType || "yjsy" }
+        body: { username, password, identityType: "yjsy" }
       });
       state.vault = data.vault || state.vault;
       state.settings = data.settings || state.settings;
@@ -4850,7 +4832,7 @@
     const passwordEl = document.getElementById("set-password");
     const username = studentIdEl ? studentIdEl.value.trim() : "";
     const password = passwordEl ? passwordEl.value : "";
-    const creds = { identityType: state.settings.identityType || "yjsy" };
+    const creds = { identityType: "yjsy" };
     if (username) creds.username = username;
     if (password) creds.password = password;
     if (!username && !password && !state.vault.configured) {

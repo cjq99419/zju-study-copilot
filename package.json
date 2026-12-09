@@ -1,7 +1,7 @@
 {
   "name": "zju-study-copilot",
   "version": "0.1.0",
-  "description": "Local-first personal AI study workspace for Zhejiang University students: ZJUAM SSO, yjsy/zdbk schedule, Zhiyun PPTxASR aligned notes, Courses DDL radar, Obsidian & ICS export.",
+  "description": "Local-first personal AI study workspace for Zhejiang University graduate students: ZJUAM SSO, yjsy schedule & calendar, Zhiyun PPTxASR aligned notes, Obsidian & ICS export.",
   "type": "module",
   "private": false,
   "license": "MIT",

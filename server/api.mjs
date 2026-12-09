@@ -47,7 +47,7 @@ const SMALL_BODY_LIMIT = 8 * 1024 * 1024;
 const MATERIAL_BODY_LIMIT = 100 * 1024 * 1024;
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 const ASSIGNMENT_SOURCES = ['courses', 'asr', 'manual', 'local'];
-const IDENTITY_TYPES = ['yjsy', 'zdbk'];
+const IDENTITY_TYPES = ['yjsy'];
 
 function httpError(message, status = 400) {
   return Object.assign(new Error(message), { status });
@@ -512,7 +512,7 @@ export function createAppApi({ dataDir, fetchImpl = fetch, streamFn = null } = {
   route('PUT', /^\/api\/zju\/credentials$/, async ({ req, res }) => {
     const body = await readJson(req);
     if (body.identityType !== undefined && !IDENTITY_TYPES.includes(text(body.identityType))) {
-      throw httpError("identityType 仅支持 'yjsy' 或 'zdbk'", 400);
+      throw httpError("identityType 仅支持 'yjsy'", 400);
     }
     vault.setCredentials({ username: body.username, password: body.password });
     if (body.identityType !== undefined) {
@@ -532,7 +532,7 @@ export function createAppApi({ dataDir, fetchImpl = fetch, streamFn = null } = {
   route('POST', /^\/api\/zju\/test$/, async ({ req, res }) => {
     const body = await readJson(req);
     if (body.identityType !== undefined && !IDENTITY_TYPES.includes(text(body.identityType))) {
-      throw httpError("identityType 仅支持 'yjsy' 或 'zdbk'", 400);
+      throw httpError("identityType 仅支持 'yjsy'", 400);
     }
     const username = text(body.username);
     const password = text(body.password);

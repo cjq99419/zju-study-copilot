@@ -389,13 +389,13 @@ describe('ZJU Study Copilot HTTP + SSE API', () => {
     const password = 'demo-secret-pass-123';
     const saved = await ctx.request('/api/zju/credentials', {
       method: 'PUT',
-      body: { username: '22660123', password, identityType: 'zdbk' }
+      body: { username: '22660123', password, identityType: 'yjsy' }
     });
     assert.equal(saved.status, 200);
     assert.equal(saved.json.vault.configured, true);
     assert.equal(saved.json.vault.hasSessionCookies, false);
     assert.ok(saved.json.vault.usernameMasked.includes('*'));
-    assert.equal(saved.json.settings.identityType, 'zdbk');
+    assert.equal(saved.json.settings.identityType, 'yjsy');
     assert.ok(!saved.text.includes(password));
 
     const boot = await ctx.request('/api/bootstrap');
