@@ -94,6 +94,13 @@
 
     scheduleMode: "week",
     weekOffset: 0,
+    scheduleReconcile: {
+      loading: false,
+      applying: false,
+      error: "",
+      data: null,
+      selected: new Set()
+    },
 
     copilot: {
       messages: [],
@@ -1790,6 +1797,12 @@
           } · ${esc(profileLabel)}</p>
         </div>
         <div class="toolbar-group">
+          <button type="button" class="btn btn-secondary btn-sm" data-reconcile-schedule>${ICONS.sparkles} 按教务备注校对${
+            (() => {
+              const cnt = state.courses.filter((c) => !c.isDemo && String(pick(c, "rules")?.notes || "").trim()).length;
+              return cnt ? ` (${cnt})` : "";
+            })()
+          }</button>
           <button type="button" class="btn btn-secondary btn-sm" data-refresh-schedule>${ICONS.refresh} 刷新教务课表</button>
           <button type="button" class="btn btn-primary btn-sm" data-export-ics>${ICONS.download} 导出 .ics 日历</button>
         </div>
@@ -4248,6 +4261,204 @@
     }
   };
 
+  const DAY_LABEL_MAP = ["", "周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+
+  const formatReconcileSlots = (slots) => {
+    const list = asArray(slots);
+    if (!list.length) return `<span class="reconcile-empty">无排课记录</span>`;
+    return list
+      .map((slot) => {
+        const day = DAY_LABEL_MAP[Number(slot.dayOfWeek)] || `周${slot.dayOfWeek || "?"}`;
+        const period =
+          slot.startPeriod && slot.endPeriod
+            ? slot.startPeriod === slot.endPeriod
+              ? `第 ${slot.startPeriod} 节`
+              : `第 ${slot.startPeriod}-${slot.endPeriod} 节`
+            : "";
+        const time = slot.startTime && slot.endTime ? `${slot.startTime}–${slot.endTime}` : "";
+        const weeksList = Array.isArray(slot.weeks) ? slot.weeks.join(", ") : String(slot.weeks || "").trim();
+        const weeks = weeksList ? `第 ${weeksList} 周` : "";
+        const room = slot.room ? slot.room : "";
+        const parts = [day, period, time ? `(${time})` : "", weeks, room].filter(Boolean);
+        return `<div class="reconcile-slot-line">${esc(parts.join(" · "))}</div>`;
+      })
+      .join("");
+  };
+
+  const renderScheduleReconcileModal = () => {
+    const rec = state.scheduleReconcile;
+    const data = rec.data;
+    const proposals = data && Array.isArray(data.proposals) ? data.proposals : [];
+    const changedCount = proposals.filter((p) => p.changed).length;
+    const selectedCount = [...rec.selected].filter((id) => proposals.some((p) => p.courseId === id)).length;
+
+    let bodyHtml = "";
+    if (rec.loading) {
+      bodyHtml = `
+        <div class="empty-state">
+          <span class="spinner spinner-lg"></span>
+          <strong>正在结合官方教学周历解析教务备注…</strong>
+          <span>仅生成核对预览，确认前不会修改你的课表。</span>
+        </div>`;
+    } else if (rec.error) {
+      const needModel = /模型/.test(rec.error);
+      bodyHtml = `
+        <div class="reconcile-alert reconcile-alert-error">
+          <strong>${ICONS.alert} 无法生成课表校对预览</strong>
+          <p>${esc(rec.error)}</p>
+          ${
+            needModel
+              ? `<div style="margin-top:10px"><button type="button" class="btn btn-primary btn-sm" data-reconcile-goto-models>前往配置 AI 模型</button></div>`
+              : ""
+          }
+        </div>`;
+    } else if (!proposals.length) {
+      bodyHtml = `
+        <div class="empty-state">
+          <span class="empty-icon">${ICONS.check}</span>
+          <strong>当前课程没有需要校对的教务备注</strong>
+          <span>已同步的课程均未携带额外教务备注，或请先点击「刷新教务课表」拉取最新备注。</span>
+        </div>`;
+    } else {
+      const termMeta = data.calendarTerm
+        ? `依据官方教学周历（${esc(data.calendarTerm.year || "")} 学年 · 第 1 周起自 ${esc(data.calendarTerm.startDate || "")}，共 ${esc(data.calendarTerm.totalWeeks || 18)} 周）`
+        : "未读取到官方教学周历，仅按文字结构比对";
+      const modelMeta = data.model && data.model.name ? ` · 模型：${esc(data.model.name)}` : "";
+      bodyHtml = `
+        <div class="reconcile-meta-bar">
+          <span>${termMeta}${modelMeta}</span>
+          <span>共检查 ${proposals.length} 门带备注课程，建议调整 <strong>${changedCount}</strong> 门</span>
+        </div>
+        <div class="reconcile-list">
+          ${proposals
+            .map((p) => {
+              const checked = rec.selected.has(p.courseId);
+              const warnings = asArray(p.warnings);
+              const evidenceText = p.evidence || p.remark || "";
+              return `
+                <div class="reconcile-item ${p.changed ? "is-changed" : "is-unchanged"}">
+                  <div class="reconcile-item-head">
+                    <label class="reconcile-check-label">
+                      <input type="checkbox" data-reconcile-toggle="${esc(p.courseId)}" ${checked ? "checked" : ""} ${rec.applying ? "disabled" : ""} />
+                      <strong>${esc(p.courseName || p.courseId)}</strong>
+                    </label>
+                    <span class="badge ${p.changed ? "badge-accent" : "badge-muted"}">${p.changed ? "建议调整" : "与当前一致"}</span>
+                  </div>
+                  ${p.reason ? `<p class="reconcile-reason">${esc(p.reason)}</p>` : ""}
+                  ${
+                    evidenceText
+                      ? `<div class="reconcile-evidence">
+                          <span class="reconcile-label">教务原始备注</span>
+                          <div>${esc(evidenceText)}</div>
+                        </div>`
+                      : ""
+                  }
+                  <div class="reconcile-diff-grid">
+                    <div class="reconcile-diff-col">
+                      <span class="reconcile-label">当前系统课表</span>
+                      ${formatReconcileSlots(p.currentSchedule)}
+                    </div>
+                    <div class="reconcile-diff-col reconcile-diff-col-after">
+                      <span class="reconcile-label">建议调整为</span>
+                      ${formatReconcileSlots(p.proposedSchedule)}
+                    </div>
+                  </div>
+                  ${
+                    warnings.length
+                      ? `<div class="reconcile-warning">${ICONS.alert} <span>${warnings.map((w) => esc(w)).join("；")}</span></div>`
+                      : ""
+                  }
+                </div>`;
+            })
+            .join("")}
+        </div>`;
+    }
+
+    openModal(
+      `
+        <div class="modal-card modal-card-wide">
+          <div class="modal-header">
+            <div>
+              <h2 class="modal-title">${ICONS.sparkles} 按教务备注校对课表</h2>
+              <p class="modal-subtitle">结合官方教学周历与教务原始备注逐门比对；确认应用后将锁定对应课程课表，避免下次同步被覆盖。</p>
+            </div>
+            <button type="button" class="icon-btn" data-close-modal aria-label="关闭">✕</button>
+          </div>
+          <div class="modal-body">
+            <div class="modal-scroll">${bodyHtml}</div>
+          </div>
+          <div class="modal-footer">
+            <button type="button" class="btn btn-secondary" data-close-modal ${rec.applying ? "disabled" : ""}>取消</button>
+            ${
+              proposals.length
+                ? `<button type="button" class="btn btn-primary" data-reconcile-apply ${
+                    selectedCount === 0 || rec.applying || rec.loading ? "disabled" : ""
+                  }>${rec.applying ? "正在应用…" : `确认应用所选调整（${selectedCount} 门）`}</button>`
+                : ""
+            }
+          </div>
+        </div>`,
+      { noFocus: true }
+    );
+  };
+
+  const openScheduleReconcile = async () => {
+    state.scheduleReconcile = {
+      loading: true,
+      applying: false,
+      error: "",
+      data: null,
+      selected: new Set()
+    };
+    renderScheduleReconcileModal();
+    try {
+      const data = await api("/api/schedule/reconcile/preview", { method: "POST", body: {} });
+      const proposals = asArray(data.proposals);
+      const selected = new Set(proposals.filter((p) => p.changed).map((p) => p.courseId));
+      state.scheduleReconcile = {
+        loading: false,
+        applying: false,
+        error: "",
+        data,
+        selected
+      };
+      renderScheduleReconcileModal();
+    } catch (err) {
+      state.scheduleReconcile = {
+        loading: false,
+        applying: false,
+        error: err.message || "校对预览生成失败",
+        data: null,
+        selected: new Set()
+      };
+      renderScheduleReconcileModal();
+    }
+  };
+
+  const applyScheduleReconcile = async () => {
+    const rec = state.scheduleReconcile;
+    const proposals = rec.data && Array.isArray(rec.data.proposals) ? rec.data.proposals : [];
+    const updates = proposals
+      .filter((p) => rec.selected.has(p.courseId))
+      .map((p) => ({ courseId: p.courseId, schedule: p.proposedSchedule }));
+    if (!updates.length || rec.applying) return;
+    rec.applying = true;
+    renderScheduleReconcileModal();
+    try {
+      const res = await api("/api/schedule/reconcile/apply", {
+        method: "POST",
+        body: { updates, lock: true }
+      });
+      closeModal(false);
+      await refreshAll();
+      toast(`已应用 ${res.updatedCount || updates.length} 门课程的课表调整，并已锁定防同步覆盖`, "success");
+    } catch (err) {
+      rec.applying = false;
+      renderScheduleReconcileModal();
+      toast(err.message || "应用课表调整失败", "error");
+    }
+  };
+
   const alignLesson = async (lessonId) => {
     if (!lessonId || state.aligning) return;
     if (!state.models.length) {
@@ -5113,6 +5324,34 @@
 
       if (closest("[data-refresh-schedule]")) {
         await startSync();
+        return;
+      }
+
+      if (closest("[data-reconcile-schedule]")) {
+        await openScheduleReconcile();
+        return;
+      }
+
+      if (closest("[data-reconcile-apply]")) {
+        await applyScheduleReconcile();
+        return;
+      }
+
+      if (closest("[data-reconcile-goto-models]")) {
+        closeModal(false);
+        state.settingsTab = "models";
+        setView("settings");
+        return;
+      }
+
+      const reconcileToggle = closest("[data-reconcile-toggle]");
+      if (reconcileToggle) {
+        const cid = reconcileToggle.dataset.reconcileToggle;
+        if (cid) {
+          if (reconcileToggle.checked) state.scheduleReconcile.selected.add(cid);
+          else state.scheduleReconcile.selected.delete(cid);
+          renderScheduleReconcileModal();
+        }
         return;
       }
 

@@ -23,7 +23,6 @@ import {
 } from '../server/zju/zjuam.mjs';
 import {
   ZJU_PERIOD_TIMES,
-  applyYjsyRemarkToCourse,
   authenticateYjsy,
   fetchYjsyCalendar,
   fetchYjsyTimetable,
@@ -2655,40 +2654,60 @@ describe('data normalization, PPT cross-page dedupe & parallel section disambigu
     assert.equal(cal.currentTerm.startDate, '2026-09-14');
   });
 
-  it('parses explicit and supplemental class dates from official yjsy pyKcbj/queryById remarks without affecting normal courses', () => {
-    const term = {startDate: '2026-09-14', endDate: '2027-01-15', totalWeeks: 18};
-
-    // Case A: supplemental week 17-18 dates appended
-    const suppCourse = {
-      name: '数值优化',
-      schedule: [{dayOfWeek: 6, startPeriod: 2, endPeriod: 5, weeks: [5, 7, 9, 11, 13, 15]}],
-    };
-    applyYjsyRemarkToCourse(suppCourse, '第7、8次课在1月9日、1月16日', term);
-    assert.deepEqual(suppCourse.schedule[0].weeks, [5, 7, 9, 11, 13, 15, 17, 18]);
-
-    // Case B: explicit full date list replaces bogus kcbMap slots
-    const fullCourse = {
-      name: '专题研讨',
-      schedule: [
-        {dayOfWeek: 2, startPeriod: 6, endPeriod: 9, weeks: [4]},
-        {dayOfWeek: 7, startPeriod: 6, endPeriod: 9, weeks: [2, 3, 4, 5, 6, 7, 8]},
+  it('fetches verbatim official course remark from yjsy pyKcbj/queryById into rules.notes without mutating raw schedule', async () => {
+    const fetchImpl = routedFetch([
+      [
+        (url) => url.includes('/py/pyKcbj/queryById') && url.includes('id=KCBJ_REMARK_1'),
+        response({
+          json: {
+            success: true,
+            code: 200,
+            result: { id: 'KCBJ_REMARK_1', bz: '第7、8次课在1月9日、1月16日' },
+          },
+        }),
       ],
-    };
-    applyYjsyRemarkToCourse(
-      fullCourse,
-      '上课时间：10.18、11.1、11.15、11.29、12.13、12.27、1.10、1.17。',
-      term,
-    );
-    assert.equal(fullCourse.schedule.length, 1);
-    assert.equal(fullCourse.schedule[0].dayOfWeek, 7);
-    assert.deepEqual(fullCourse.schedule[0].weeks, [5, 7, 9, 11, 13, 15, 17, 18]);
+      [
+        (url) => url.includes('/py/pyKcbj/queryXskbByLoginUser'),
+        response({
+          json: {
+            success: true,
+            code: 200,
+            result: {
+              kcbMap: {
+                '6': {
+                  '2': [
+                    {
+                      kcbjId: 'KCBJ_REMARK_1',
+                      kcmc: '数值优化',
+                      xm: '林教授',
+                      xqmc: '紫金港',
+                      jxl: '西1',
+                      cdmc: '西1-101',
+                      xqj: '6',
+                      ksjc: '2',
+                      jsjc: '5',
+                      pkxq: '16',
+                      pkxqMc: '秋冬',
+                      zc: '5,7,9,11,13,15',
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        }),
+      ],
+    ]);
 
-    // Case C: normal full-time course remark without dates leaves schedule untouched
-    const normalCourse = {
-      name: '编译原理',
-      schedule: [{dayOfWeek: 3, startPeriod: 1, endPeriod: 2, weeks: [1, 2, 3, 4, 5, 6, 7, 8]}],
-    };
-    applyYjsyRemarkToCourse(normalCourse, '仅限研一选课，请自备教材。', term);
-    assert.deepEqual(normalCourse.schedule[0].weeks, [1, 2, 3, 4, 5, 6, 7, 8]);
+    const courses = await fetchYjsyTimetable(new CookieJar(), {
+      academicYear: 2026,
+      semesters: ['13'],
+      token: 'tok-remark',
+      fetchImpl,
+    });
+    assert.equal(courses.length, 1);
+    assert.equal(courses[0].rules.notes, '第7、8次课在1月9日、1月16日');
+    // Raw kcbMap schedule must stay untouched (no silent regex mutation)
+    assert.deepEqual(courses[0].schedule[0].weeks, [5, 7, 9, 11, 13, 15]);
   });
 });

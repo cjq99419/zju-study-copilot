@@ -698,7 +698,6 @@ export function createSyncEngine({
             const timetable = await fetchYjsyTimetable(jar, {
               academicYear: settings.academicYear,
               token: auth.token,
-              calendarTerm: calendar?.currentTerm || settings.academicCalendar?.currentTerm || null,
               fetchImpl,
             });
             incoming = Array.isArray(timetable)

@@ -94,6 +94,54 @@ function makeLlmFetch() {
     }
 
     const prompt = JSON.stringify(body.messages || []);
+    if (prompt.includes('weekReference')) {
+      const userMsg = (body.messages || []).find((m) => m.role === 'user');
+      let parsed = {};
+      try {
+        const rawUser = String(userMsg?.content || '');
+        const jsonStart = rawUser.indexOf('{');
+        parsed = jsonStart >= 0 ? JSON.parse(rawUser.slice(jsonStart)) : {};
+      } catch {
+        parsed = {};
+      }
+      const courses = Array.isArray(parsed.courses) ? parsed.courses : [];
+      const proposals = courses.map((c) => {
+        const firstSlot = (c.currentSchedule && c.currentSchedule[0]) || {
+          dayOfWeek: 6,
+          startPeriod: 2,
+          endPeriod: 5,
+          startTime: '08:50',
+          endTime: '12:25',
+          weeks: [5, 7, 9, 11, 13, 15],
+          room: '西1-101'
+        };
+        return {
+          courseId: c.courseId,
+          action: 'update',
+          reason: '官方备注补充了第 17、18 周课次',
+          evidence: c.officialRemark,
+          warnings: ['请留意期末周教室通知'],
+          proposedSchedule: [
+            {
+              ...firstSlot,
+              weeks: [...(firstSlot.weeks || []), 17, 18]
+            }
+          ]
+        };
+      });
+      return jsonResponse({
+        id: 'chatcmpl-reconcile',
+        object: 'chat.completion',
+        choices: [
+          {
+            index: 0,
+            message: { role: 'assistant', content: JSON.stringify({ proposals }) },
+            finish_reason: 'stop'
+          }
+        ],
+        usage: { prompt_tokens: 80, completion_tokens: 120 }
+      });
+    }
     if (prompt.includes('素材开始') || prompt.includes('笔记风格')) {
       return jsonResponse({
         id: 'chatcmpl-align',
@@ -1097,5 +1145,100 @@ describe('ZJU Study Copilot HTTP + SSE API', () => {
     } finally {
       await new Promise((resolve) => staticServer.close(resolve));
     }
+  });
+
+  test('按教务备注校对课表：预览不落库，确认应用后写入课表并锁定防同步覆盖', async () => {
+    const modelRes = await ctx.request('/api/models', {
+      method: 'POST',
+      body: {
+        name: 'Reconcile LLM',
+        protocol: 'openai',
+        baseUrl: 'https://api.openai.com/v1',
+        apiKey: 'sk-reconcile-demo',
+        model: 'gpt-4o-mini'
+      }
+    });
+    assert.equal(modelRes.status, 200);
+    await ctx.request('/api/models/bindings', {
+      method: 'PUT',
+      body: { align: modelRes.json.model.id }
+    });
+
+    await ctx.request('/api/settings', {
+      method: 'PUT',
+      body: {
+        academicCalendar: {
+          currentTerm: {
+            year: '2026',
+            termCode: '12',
+            startDate: '2026-09-14',
+            endDate: '2027-01-15',
+            totalWeeks: 18
+          }
+        }
+      }
+    });
+
+    const created = await ctx.request('/api/courses', {
+      method: 'POST',
+      body: {
+        name: '数值优化',
+        teacher: '林教授',
+        semester: '2026-12',
+        schedule: [
+          {
+            dayOfWeek: 6,
+            startPeriod: 2,
+            endPeriod: 5,
+            startTime: '08:50',
+            endTime: '12:25',
+            weeks: [5, 7, 9, 11, 13, 15],
+            room: '西1-101'
+          }
+        ],
+        rules: { notes: '第7、8次课在1月9日、1月16日' }
+      }
+    });
+    assert.equal(created.status, 200);
+    const courseId = created.json.course.id;
+
+    // 1. Preview must be read-only
+    const preview = await ctx.request('/api/schedule/reconcile/preview', {
+      method: 'POST',
+      body: {}
+    });
+    assert.equal(preview.status, 200);
+    assert.equal(preview.json.ok, true);
+    assert.equal(preview.json.proposals.length, 1);
+    assert.equal(preview.json.proposals[0].courseId, courseId);
+    assert.equal(preview.json.proposals[0].changed, true);
+    assert.deepEqual(
+      preview.json.proposals[0].proposedSchedule[0].weeks,
+      [5, 7, 9, 11, 13, 15, 17, 18]
+    );
+
+    const beforeApply = await ctx.request(`/api/courses/${encodeURIComponent(courseId)}`);
+    assert.deepEqual(beforeApply.json.course.schedule[0].weeks, [5, 7, 9, 11, 13, 15]);
+
+    // 2. Apply updates schedule_json and locks course against future sync overwrite
+    const applied = await ctx.request('/api/schedule/reconcile/apply', {
+      method: 'POST',
+      body: {
+        lock: true,
+        updates: [
+          {
+            courseId,
+            schedule: preview.json.proposals[0].proposedSchedule
+          }
+        ]
+      }
+    });
+    assert.equal(applied.status, 200);
+    assert.equal(applied.json.ok, true);
+    assert.equal(applied.json.updatedCount, 1);
+
+    const afterApply = await ctx.request(`/api/courses/${encodeURIComponent(courseId)}`);
+    assert.deepEqual(afterApply.json.course.schedule[0].weeks, [5, 7, 9, 11, 13, 15, 17, 18]);
+    assert.equal(afterApply.json.course.sourceLocked, true);
   });
 });

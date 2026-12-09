@@ -26,6 +26,7 @@ import { createVault } from './vault.mjs';
 import { createSyncEngine } from './zju/sync-engine.mjs';
 import { createLlmStore } from './llm/config.mjs';
 import { testModelConnection } from './llm/client.mjs';
+import { reconcileSchedulesFromRemarks } from './llm/schedule-reconciler.mjs';
 import { createParserStore } from './parsers/registry.mjs';
 import { extractFile, guessMime } from './parsers/extractors.mjs';
 import {
@@ -700,6 +701,44 @@ export function createAppApi({ dataDir, fetchImpl = fetch, streamFn = null } = {
   route('GET', /^\/api\/courses$/, async ({ res }) => {
     const rows = db.prepare('SELECT * FROM courses ORDER BY name COLLATE NOCASE, id').all();
     sendJson(res, 200, { courses: rows.map(courseWithCounts) });
+  });
+
+  route('POST', /^\/api\/schedule\/reconcile\/preview$/, async ({ res }) => {
+    const result = await reconcileSchedulesFromRemarks({
+      db,
+      llmStore,
+      academicCalendar: settingsStore.getAll().academicCalendar,
+      fetchImpl
+    });
+    sendJson(res, 200, result);
+  });
+
+  route('POST', /^\/api\/schedule\/reconcile\/apply$/, async ({ req, res }) => {
+    const body = await readJson(req);
+    const updates = Array.isArray(body?.updates) ? body.updates : [];
+    if (!updates.length) throw httpError('请至少选择一条要应用的课表调整', 400);
+    const lock = body.lock !== false;
+    const ts = nowIso();
+    let updatedCount = 0;
+
+    for (const item of updates) {
+      const courseId = text(item?.courseId);
+      if (!courseId || !Array.isArray(item?.schedule)) continue;
+      const existing = db.prepare('SELECT id FROM courses WHERE id = ?').get(courseId);
+      if (!existing) continue;
+      db.prepare(
+        `UPDATE courses SET schedule_json = ?, source_locked = ?, updated_at = ? WHERE id = ?`
+      ).run(JSON.stringify(item.schedule), lock ? 1 : 0, ts, courseId);
+      updatedCount += 1;
+    }
+
+    if (updatedCount > 0) knowledgeIndex.rebuild();
+    const rows = db.prepare('SELECT * FROM courses ORDER BY name COLLATE NOCASE, id').all();
+    sendJson(res, 200, {
+      ok: true,
+      updatedCount,
+      courses: rows.map(courseWithCounts)
+    });
   });
 
   route('POST', /^\/api\/courses$/, async ({ req, res }) => {

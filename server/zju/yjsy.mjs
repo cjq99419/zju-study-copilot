@@ -312,113 +312,11 @@ function cellItems(cell) {
   return [];
 }
 
-function resolveMonthDayToTermWeek(month, day, calendarTerm) {
-  const startIso = String(calendarTerm?.startDate || '').trim().slice(0, 10);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(startIso)) return null;
-  const m = Number(month);
-  const d = Number(day);
-  if (!Number.isInteger(m) || m < 1 || m > 12 || !Number.isInteger(d) || d < 1 || d > 31) {
-    return null;
-  }
-  const startYear = Number(startIso.slice(0, 4));
-  const startMonth = Number(startIso.slice(5, 7));
-  const startDay = Number(startIso.slice(8, 10));
-  const year = m < startMonth - 1 ? startYear + 1 : startYear;
-
-  const targetDate = new Date(Date.UTC(year, m - 1, d));
-  if (
-    targetDate.getUTCFullYear() !== year ||
-    targetDate.getUTCMonth() !== m - 1 ||
-    targetDate.getUTCDate() !== d
-  ) {
-    return null;
-  }
-
-  const startDate = new Date(Date.UTC(startYear, startMonth - 1, startDay));
-  const startDow = startDate.getUTCDay() === 0 ? 7 : startDate.getUTCDay();
-  const termStartMondayMs = startDate.getTime() - (startDow - 1) * 86400000;
-  const weekNum = Math.floor((targetDate.getTime() - termStartMondayMs) / (7 * 86400000)) + 1;
-  const maxWeeks = (Number(calendarTerm?.totalWeeks) || 18) + 2;
-  if (weekNum < 1 || weekNum > maxWeeks) return null;
-
-  const dayOfWeek = targetDate.getUTCDay() === 0 ? 7 : targetDate.getUTCDay();
-  const iso = `${year}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-  return {iso, dayOfWeek, weekNum};
-}
-
-function extractMonthDayPairs(clause) {
-  const pairs = [];
-  const text = String(clause || '');
-  const re = /(?:^|[^\d])(\d{1,2})\s*(?:月|\.)\s*(\d{1,2})(?:[日号]|(?=$|[^\d]))/g;
-  let match;
-  while ((match = re.exec(text)) !== null) {
-    pairs.push([Number(match[1]), Number(match[2])]);
-  }
-  return pairs;
-}
-
-/**
- * Parse official class dates written in `py/pyKcbj/queryById` remark (`bz`)
- * and reconcile them with the course's `schedule` using the official teaching
- * calendar. Only modifies weeks when explicit dates appear in `bz`.
- */
-export function applyYjsyRemarkToCourse(course, bz, calendarTerm) {
-  const remark = String(bz || '').trim();
-  if (!remark || !course) return;
-  course.rules = {...(course.rules || {}), notes: remark};
-  if (!calendarTerm?.startDate || !Array.isArray(course.schedule) || !course.schedule.length) {
-    return;
-  }
-
-  // Case A: explicit complete schedule list, e.g. "上课时间：10.18、11.1、...、1.17"
-  const fullMatch = remark.match(/上课时间[：:]\s*([0-9.\-月日号、，,\s和与及]+)/);
-  if (fullMatch) {
-    const resolved = extractMonthDayPairs(fullMatch[1])
-      .map(([m, d]) => resolveMonthDayToTermWeek(m, d, calendarTerm))
-      .filter(Boolean);
-    if (resolved.length >= 2) {
-      const byDow = new Map();
-      for (const item of resolved) {
-        if (!byDow.has(item.dayOfWeek)) byDow.set(item.dayOfWeek, new Set());
-        byDow.get(item.dayOfWeek).add(item.weekNum);
-      }
-      const nextSchedule = [];
-      for (const [dow, weekSet] of byDow.entries()) {
-        const template =
-          course.schedule.find((s) => Number(s.dayOfWeek) === dow) || course.schedule[0];
-        nextSchedule.push({
-          ...template,
-          dayOfWeek: dow,
-          weeks: [...weekSet].sort((a, b) => a - b),
-        });
-      }
-      if (nextSchedule.length) {
-        course.schedule = nextSchedule;
-      }
-      return;
-    }
-  }
-
-  // Case B: supplemental dates, e.g. "第7、8次课在1月9日、1月16日"
-  const suppClauses = remark.match(/(?:第[\d、，,\s和与]+次课|补课|加课|移至|调至)[^。；;]*/g) || [];
-  for (const clause of suppClauses) {
-    const resolved = extractMonthDayPairs(clause)
-      .map(([m, d]) => resolveMonthDayToTermWeek(m, d, calendarTerm))
-      .filter(Boolean);
-    for (const item of resolved) {
-      const targetSlot =
-        course.schedule.find((s) => Number(s.dayOfWeek) === item.dayOfWeek) ||
-        (course.schedule.length === 1 ? course.schedule[0] : null);
-      if (!targetSlot) continue;
-      const merged = new Set(Array.isArray(targetSlot.weeks) ? targetSlot.weeks : []);
-      merged.add(item.weekNum);
-      targetSlot.weeks = [...merged].sort((a, b) => a - b);
-    }
-  }
-}
-
 /**
  * Fetch and normalize a graduate timetable.
+ *
+ * Preserves verbatim official class remarks (`bz`) from `py/pyKcbj/queryById`
+ * in `course.rules.notes` without silently mutating structured `schedule` rows.
  *
  * @returns `Array<{source, sourceId, code, name, teacher, semester, campus,
  *   location, schedule, rules?}>`
@@ -429,7 +327,6 @@ export async function fetchYjsyTimetable(
     academicYear = new Date().getFullYear(),
     semesters = ['13', '14', '11', '12'],
     token,
-    calendarTerm = null,
     fetchImpl = fetch,
   } = {},
 ) {
@@ -465,9 +362,9 @@ export async function fetchYjsyTimetable(
     }
   }
 
-  // Enrich each course with its official class remark (`bz`) from
-  // `py/pyKcbj/queryById`, which carries explicit supplementary/actual dates
-  // when a course extends into weeks 17-18 or overrides kcbMap weeks.
+  // Fetch verbatim official class remarks (`bz`) from `py/pyKcbj/queryById`
+  // so users (and the optional LLM schedule reconciler) can inspect and
+  // confirm any remark-based adjustments explicitly.
   const courseList = [...courses.values()];
   await Promise.all(
     courseList.map(async (course) => {
@@ -480,10 +377,12 @@ export async function fetchYjsyTimetable(
         });
         if (!res || !res.ok) return;
         const payload = await readJson(res);
-        const bz = payload?.result?.bz;
-        if (bz) applyYjsyRemarkToCourse(course, bz, calendarTerm);
+        const bz = String(payload?.result?.bz || '').trim();
+        if (bz) {
+          course.rules = {...(course.rules || {}), notes: bz};
+        }
       } catch {
-        /* best-effort remark enrichment */
+        /* best-effort remark fetch */
       }
     }),
   );
