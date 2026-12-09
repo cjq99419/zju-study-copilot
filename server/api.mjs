@@ -1342,7 +1342,13 @@ export function createAppApi({ dataDir, fetchImpl = fetch, streamFn = null } = {
     const includeAssignments = url.searchParams.has('includeAssignments')
       ? booleanFlag(url.searchParams.get('includeAssignments'), true)
       : true;
-    const ics = exportScheduleToIcs(db, { courseIds, includeAssignments });
+    const currentTermStart = String(
+      settingsStore.getAll()?.academicCalendar?.currentTerm?.startDate || ''
+    ).trim();
+    const termStartDates = /^\d{4}-\d{2}-\d{2}$/.test(currentTermStart)
+      ? { '*': currentTermStart }
+      : {};
+    const ics = exportScheduleToIcs(db, { courseIds, includeAssignments, termStartDates });
     res.writeHead(200, {
       'Content-Type': 'text/calendar; charset=utf-8',
       'Content-Disposition': 'attachment; filename="study-copilot.ics"',

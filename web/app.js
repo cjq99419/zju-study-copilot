@@ -1487,6 +1487,11 @@
     return { term: matched, weekNumber };
   };
 
+  const hhmmMinutes = (value) => {
+    const m = String(value || "").match(/^(\d{1,2}):(\d{2})/);
+    return m ? Number(m[1]) * 60 + Number(m[2]) : null;
+  };
+
   const buildWeekEvents = (periods = PERIODS) => {
     const start = weekStart(state.weekOffset);
     const days = Array.from({ length: 7 }, (_, index) => addDays(start, index));
@@ -1499,11 +1504,15 @@
       cells.get(key).push(event);
     };
 
-    for (const detail of state.details.values()) {
-      const course = detail.course;
+    // Timetable is strictly driven by the academic timetable (`course.schedule`).
+    // Zhiyun lessons never inject extra timetable blocks; they only attach a replay/studio
+    // link when a recorded lesson matches the exact scheduled date and time window.
+    for (const course of state.courses) {
       if (!course) continue;
       const schedule = asArray(pick(course, "schedule"));
-      const weekLessons = asArray(detail.lessons).filter((lesson) => dayIsos.includes(String(lesson.date || "").slice(0, 10)));
+      const detail = state.details.get(course.id);
+      const courseLessons = detail ? asArray(detail.lessons) : [];
+
       for (const slot of schedule) {
         const dayOfWeek = Number(pick(slot, "dayOfWeek", "day_of_week"));
         const startPeriod = Number(pick(slot, "startPeriod", "start_period")) || periodAt(pick(slot, "startTime", "start_time"), periods) || 1;
@@ -1511,38 +1520,29 @@
         if (!dayOfWeek || dayOfWeek < 1 || dayOfWeek > 7) continue;
         const slotWeeks = parseSlotWeeks(pick(slot, "weeks"));
         if (weekNumber !== null && slotWeeks.length > 0 && !slotWeeks.includes(weekNumber)) continue;
+
         const dayIdx = dayOfWeek - 1;
-        const overlapping = weekLessons.some((lesson) => weekdayIndex(parseIsoDate(lesson.date) || new Date()) === dayIdx);
-        if (overlapping) continue;
+        const dayIso = dayIsos[dayIdx];
+        const slotStart = pick(slot, "startTime", "start_time") || periods[clamp(startPeriod - 1, 0, periods.length - 1)].start;
+        const slotEnd = pick(slot, "endTime", "end_time") || periods[clamp(endPeriod - 1, 0, periods.length - 1)].end;
+        const slotStartMin = hhmmMinutes(slotStart);
+
+        const matchedLesson = courseLessons.find((lesson) => {
+          if (String(lesson.date || "").slice(0, 10) !== dayIso) return false;
+          const lMin = hhmmMinutes(pick(lesson, "startTime", "start_time"));
+          if (slotStartMin === null || lMin === null) return true;
+          return Math.abs(lMin - slotStartMin) <= 35;
+        });
+
         pushCell(dayIdx, startPeriod, {
-          kind: "slot",
+          kind: matchedLesson ? "lesson" : "slot",
           courseId: course.id,
+          lessonId: matchedLesson ? matchedLesson.id : "",
           title: course.name,
           room: pick(slot, "room") || course.location || "",
           teacher: course.teacher || "",
-          time: `${pick(slot, "startTime", "start_time") || periods[clamp(startPeriod - 1, 0, periods.length - 1)].start}–${
-            pick(slot, "endTime", "end_time") || periods[clamp(endPeriod - 1, 0, periods.length - 1)].end
-          }`,
+          time: `${slotStart}–${slotEnd}`,
           span: Math.max(1, endPeriod - startPeriod + 1)
-        });
-      }
-      for (const lesson of weekLessons) {
-        const date = parseIsoDate(lesson.date);
-        if (!date) continue;
-        const dayIdx = weekdayIndex(date);
-        const time = pick(lesson, "startTime", "start_time");
-        const range = parseLessonPeriodRange(lesson);
-        const period = (range && clamp(range.start, 1, periods.length)) || periodAt(time, periods) || 1;
-        const span = range && range.end >= range.start ? clamp(range.end - range.start + 1, 1, 6) : 2;
-        pushCell(dayIdx, period, {
-          kind: "lesson",
-          courseId: course.id,
-          lessonId: lesson.id,
-          title: `${course.name} · 第 ${pick(lesson, "indexNum", "index_num") || ""} 讲${formatLessonTitle(lesson) ? ` ${formatLessonTitle(lesson)}` : ""}`,
-          room: pick(lesson, "location") || course.location || "",
-          teacher: pick(lesson, "lecturer") || course.teacher || "",
-          time: time ? `${time}${pick(lesson, "endTime", "end_time") ? `–${pick(lesson, "endTime", "end_time")}` : ""}` : "",
-          span
         });
       }
     }
@@ -1605,9 +1605,11 @@
       13: { start: "19:40", end: "20:25" },
       14: { start: "20:30", end: "21:15" }
     };
+    // Engineer College uses its complete official 1-14 bell table (Period 6 is 13:25-14:10,
+    // Periods 11-14 are 18:00-21:15), avoiding main-campus quirks in getJxrlByXnxq.
     return {
-      periods: basePeriods.map((p) => (earlyEvening[p.n] ? { n: p.n, ...earlyEvening[p.n] } : p)),
-      profileLabel: "工程师学院作息（晚间 18:00–21:15）",
+      periods: PERIODS.map((p) => (earlyEvening[p.n] ? { n: p.n, ...earlyEvening[p.n] } : p)),
+      profileLabel: "工程师学院官方作息（1–14 节 · 晚间 18:00–21:15）",
       isEngineerCampus: true
     };
   };
@@ -1706,18 +1708,42 @@
         </table>
       </div>`;
 
-    const upcoming = allLessons()
-      .filter(({ lesson }) => String(lesson.date || "").slice(0, 10) >= today)
-      .sort((a, b) => String(a.lesson.date).localeCompare(String(b.lesson.date)))
-      .slice(0, 8);
-    const agendaItems = upcoming.map(({ course, lesson }) => ({
-      type: "class",
-      date: lesson.date,
-      time: pick(lesson, "startTime", "start_time") || "",
-      title: `${(course && course.name) || ""} · 第 ${pick(lesson, "indexNum", "index_num") || ""} 讲${formatLessonTitle(lesson) ? ` ${formatLessonTitle(lesson)}` : ""}`,
-      sub: [pick(lesson, "location") || (course && course.location), pick(lesson, "lecturer") || (course && course.teacher)].filter(Boolean).join(" · "),
-      action: `data-open-studio="${esc((course && course.id) || "")}|${esc(lesson.id)}"`
-    }));
+    // Agenda list also derives class occurrences strictly from `course.schedule`
+    // against the official teaching calendar rather than Zhiyun lessons.
+    const agendaItems = [];
+    const termStartRaw = officialTerm && officialTerm.startDate ? parseIsoDate(officialTerm.startDate) : null;
+    const termMonday = termStartRaw ? addDays(termStartRaw, -weekdayIndex(termStartRaw)) : null;
+    if (termMonday) {
+      const maxW = Number(officialTerm && officialTerm.totalWeeks) || 18;
+      for (const course of state.courses) {
+        if (!course) continue;
+        for (const slot of asArray(pick(course, "schedule"))) {
+          const dow = Number(pick(slot, "dayOfWeek", "day_of_week"));
+          if (!dow || dow < 1 || dow > 7) continue;
+          const sp = Number(pick(slot, "startPeriod", "start_period")) || 1;
+          const ep = Number(pick(slot, "endPeriod", "end_period")) || sp;
+          const weeks = parseSlotWeeks(pick(slot, "weeks"));
+          const targetWeeks = weeks.length ? weeks : Array.from({ length: maxW }, (_, i) => i + 1);
+          const st = pick(slot, "startTime", "start_time") || periods[clamp(sp - 1, 0, periods.length - 1)].start;
+          const et = pick(slot, "endTime", "end_time") || periods[clamp(ep - 1, 0, periods.length - 1)].end;
+          for (const w of targetWeeks) {
+            if (w < 1 || w > 30) continue;
+            const dateStr = isoOf(addDays(termMonday, (w - 1) * 7 + (dow - 1)));
+            if (dateStr < today) continue;
+            agendaItems.push({
+              type: "class",
+              date: dateStr,
+              time: `${st}–${et}`,
+              title: `${course.name} · 第 ${sp}-${ep} 节`,
+              sub: [`第 ${w} 周`, pick(slot, "room") || course.location, course.teacher].filter(Boolean).join(" · "),
+              action: `data-open-course="${esc(course.id)}"`
+            });
+          }
+        }
+      }
+      agendaItems.sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`));
+      if (agendaItems.length > 16) agendaItems.length = 16;
+    }
     const pending = pendingAssignments().sort((a, b) => {
       const da = deadlineOf(a);
       const db = deadlineOf(b);
