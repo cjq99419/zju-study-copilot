@@ -15,7 +15,9 @@ export const DEFAULT_APP_SETTINGS=Object.freeze({
  academicYear:new Date().getFullYear(),
  academicCalendar:null,
  onboardingCompleted:false,
- demoMode:false
+ demoMode:false,
+ timetableModel:{mode:'builtin'}, // builtin | custom (custom model stored in llm_models)
+ timetableImport:null // last successful yjsy timetable import metadata
 });
 
 export function openDatabase(dataDir){

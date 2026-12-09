@@ -16,6 +16,7 @@ import {
   createReadStream,
   existsSync,
   mkdirSync,
+  rmSync,
   statSync,
   writeFileSync
 } from 'node:fs';
@@ -24,6 +25,7 @@ import path from 'node:path';
 import { openDatabase, createSettingsStore } from './db.mjs';
 import { createVault } from './vault.mjs';
 import { createSyncEngine } from './zju/sync-engine.mjs';
+import { createTimetableImporter } from './zju/timetable-import.mjs';
 import { createLlmStore } from './llm/config.mjs';
 import { testModelConnection } from './llm/client.mjs';
 import { reconcileSchedulesFromRemarks } from './llm/schedule-reconciler.mjs';
@@ -294,7 +296,12 @@ function sendJson(res, status, payload) {
  *   knowledgeIndex: any, syncEngine: any, copilot: any, dataDir: string
  * }}
  */
-export function createAppApi({ dataDir, fetchImpl = fetch, streamFn = null } = {}) {
+export function createAppApi({
+  dataDir,
+  fetchImpl = fetch,
+  streamFn = null,
+  timetableBuiltinModel = undefined
+} = {}) {
   const resolvedDataDir = dataDir
     ? path.resolve(String(dataDir))
     : path.resolve(process.cwd(), 'data');
@@ -463,6 +470,15 @@ export function createAppApi({ dataDir, fetchImpl = fetch, streamFn = null } = {
     fetchImpl
   });
 
+  const timetableImporter = createTimetableImporter({
+    db,
+    settingsStore,
+    vault,
+    llmStore,
+    fetchImpl,
+    builtinModel: timetableBuiltinModel
+  });
+
   /* ------------------------------ 路由 ------------------------------ */
 
   const routes = [];
@@ -480,13 +496,68 @@ export function createAppApi({ dataDir, fetchImpl = fetch, streamFn = null } = {
       syncProgress: syncEngine.getProgress(),
       syncLogs: recentSyncLogs(15),
       indexStats: knowledgeIndex.stats(),
-      counts: counts()
+      counts: counts(),
+      timetable: timetableImporter.getConfig()
     });
   });
 
   route('PUT', /^\/api\/settings$/, async ({ req, res }) => {
     const patch = await readJson(req);
     sendJson(res, 200, { settings: settingsStore.update(patch) });
+  });
+
+  route('GET', /^\/api\/timetable\/config$/, async ({ res }) => {
+    sendJson(res, 200, { ok: true, timetable: timetableImporter.getConfig() });
+  });
+
+  route('POST', /^\/api\/timetable\/import$/, async ({ req, res }) => {
+    const body = await readJson(req);
+    const result = await timetableImporter.importTimetable(body);
+    if (result && result.ok && result.stored) {
+      knowledgeIndex.rebuild();
+    }
+    sendJson(res, 200, result);
+  });
+
+  route('PUT', /^\/api\/timetable\/model$/, async ({ req, res }) => {
+    const body = await readJson(req);
+    const config = timetableImporter.saveModel(body);
+    sendJson(res, 200, { ok: true, timetable: config });
+  });
+
+  route('POST', /^\/api\/local-data\/clear$/, async ({ res }) => {
+    db.exec('BEGIN');
+    try {
+      db.exec(`
+        DELETE FROM copilot_messages;
+        DELETE FROM materials;
+        DELETE FROM assignments;
+        DELETE FROM lessons;
+        DELETE FROM courses;
+        DELETE FROM sync_logs;
+      `);
+      db.exec('COMMIT');
+    } catch (error) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        /* 回滚失败时保留原始异常 */
+      }
+      throw error;
+    }
+    settingsStore.update({
+      academicCalendar: null,
+      timetableImport: null,
+      onboardingCompleted: false,
+      demoMode: false
+    });
+    try {
+      rmSync(path.join(resolvedDataDir, 'files'), { recursive: true, force: true });
+    } catch {
+      /* 文件目录清理失败不应阻塞数据记录清理 */
+    }
+    knowledgeIndex.rebuild();
+    sendJson(res, 200, { ok: true, counts: counts() });
   });
 
   route('POST', /^\/api\/demo\/seed$/, async ({ res }) => {
@@ -1442,6 +1513,11 @@ export function createAppApi({ dataDir, fetchImpl = fetch, streamFn = null } = {
     if (closed) return;
     closed = true;
     try {
+      timetableImporter.close();
+    } catch {
+      /* 已关闭 */
+    }
+    try {
       db.close();
     } catch {
       /* 已关闭 */
@@ -1459,6 +1535,7 @@ export function createAppApi({ dataDir, fetchImpl = fetch, streamFn = null } = {
     knowledgeIndex,
     syncEngine,
     copilot,
+    timetableImporter,
     dataDir: resolvedDataDir
   };
 }
