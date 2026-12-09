@@ -2383,22 +2383,22 @@ describe('data normalization, PPT cross-page dedupe & parallel section disambigu
       assert.equal(res.ok, true, JSON.stringify(res));
 
       const course = ctx.db.prepare('SELECT * FROM courses').get();
+      // Academic timetable (yjsy) remains authoritative; Zhiyun never overwrites teacher/location/schedule
       assert.equal(course.teacher, '陈教授');
       assert.equal(course.campus, '玉泉');
-      assert.equal(course.location, '教7-201');
+      assert.equal(course.location, '玉泉 教7-201');
       assert.equal(course.semester, '2026-2027 秋冬');
-      assert.equal(JSON.parse(course.source_ids).zhiyun, 'zc-right');
 
+      // No cross-source disambiguation: both Zhiyun lessons returned for the account are preserved
       const lessons = ctx.db.prepare('SELECT * FROM lessons').all();
-      assert.equal(lessons.length, 1);
-      assert.equal(lessons[0].zhiyun_sub_id, 'zs-right-1');
-      assert.equal(lessons[0].title, '第6-7节');
+      assert.equal(lessons.length, 2);
+      assert.ok(lessons.some((l) => l.zhiyun_sub_id === 'zs-right-1'));
     } finally {
       ctx.dispose();
     }
   });
 
-  it('keeps the matching parallel section even when a later wrong section runs at the same hour, and calibrates bell times', async () => {
+  it('keeps yjsy schedule and metadata authoritative without cross-source bell-time mutation, and defaults courses.zju off', async () => {
     const ctx = tempContext();
     try {
       ctx.vault.setCredentials({username: '22500001', password: 'secret'});
@@ -2526,20 +2526,20 @@ describe('data normalization, PPT cross-page dedupe & parallel section disambigu
       ]);
 
       const engine = createSyncEngine({db: ctx.db, vault: ctx.vault, fetchImpl});
-      const res = await engine.runSync({sources: {jw: true, courses: false, zhiyun: true}});
+      // Default sync runs jw + zhiyun only (courses defaults to false)
+      const res = await engine.runSync();
       assert.equal(res.ok, true, JSON.stringify(res));
+      assert.equal(res.stats.courses, 0);
 
       const course = ctx.db.prepare('SELECT * FROM courses').get();
       assert.equal(course.teacher, '赵教授');
-      assert.equal(course.location, '工程师学院工教二-207');
-      assert.equal(JSON.parse(course.source_ids).zhiyun, 'zc-match');
+      assert.equal(course.location, '工程师学院 工教二207(扇)');
       const schedule = JSON.parse(course.schedule_json);
       assert.equal(schedule[0].startTime, '18:00');
       assert.equal(schedule[0].endTime, '21:15');
 
       const lessons = ctx.db.prepare('SELECT * FROM lessons').all();
-      assert.equal(lessons.length, 1);
-      assert.equal(lessons[0].zhiyun_sub_id, 'zs-match-1');
+      assert.equal(lessons.length, 2);
     } finally {
       ctx.dispose();
     }

@@ -26,108 +26,8 @@ import {
   fetchZhiyunMonthLessons,
 } from './zhiyun.mjs';
 import {fetchCoursesData} from './courses.mjs';
-import {cleanTeacherNames, matchAndMergeCourses} from './matcher.mjs';
+import {matchAndMergeCourses} from './matcher.mjs';
 import {createSettingsStore} from '../db.mjs';
-
-function hhmmToMinutes(hhmm) {
-  const m = String(hhmm || '').match(/^(\d{1,2}):(\d{2})/);
-  if (!m) return null;
-  return Number(m[1]) * 60 + Number(m[2]);
-}
-
-function isoWeekday(dateStr) {
-  const m = String(dateStr || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (!m) return 0;
-  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
-  const day = d.getUTCDay();
-  return day === 0 ? 7 : day;
-}
-
-function compactRoom(value) {
-  return String(value || '')
-    .replace(/[（(][^）)]*[）)]/g, '')
-    .replace(/[\s\-_]+/g, '')
-    .replace(/(紫金港|玉泉|西溪|华家池|之江|舟山|海宁|工程师学院|校区)/g, '')
-    .toLowerCase();
-}
-
-function roomsOverlap(a, b) {
-  const left = compactRoom(a);
-  const right = compactRoom(b);
-  if (left.length < 2 || right.length < 2) return false;
-  return left.includes(right) || right.includes(left);
-}
-
-function teacherSetsOverlap(a, b) {
-  const tokensOf = (v) =>
-    cleanTeacherNames(v)
-      .split('、')
-      .map((s) => s.trim())
-      .filter((s) => s.length >= 2);
-  const left = new Set(tokensOf(a));
-  if (!left.size) return false;
-  return tokensOf(b).some((t) => left.has(t));
-}
-
-function hasOverlappingDates(candidateEntries) {
-  const seenDates = new Set();
-  for (const {detail} of candidateEntries) {
-    const courseDates = new Set(
-      detail.map((l) => String(l.date || '').trim()).filter(Boolean),
-    );
-    for (const d of courseDates) {
-      if (seenDates.has(d)) return true;
-    }
-    for (const d of courseDates) seenDates.add(d);
-  }
-  return false;
-}
-
-function scoreZhiyunCandidate(candidate, detail, canonicalRow) {
-  if (!detail.length) return 0;
-  const schedule = parseJsonColumn(canonicalRow?.schedule_json, []);
-  const canonicalRooms = [
-    canonicalRow?.location,
-    ...(Array.isArray(schedule) ? schedule.map((s) => s?.room) : []),
-  ].filter(Boolean);
-  const canonicalTeacher = canonicalRow?.teacher || '';
-
-  let total = 0;
-  for (const lesson of detail) {
-    let score = 0;
-    const dow = isoWeekday(lesson.date);
-    const lMin = hhmmToMinutes(lesson.startTime);
-
-    if (Array.isArray(schedule) && schedule.length) {
-      if (dow && schedule.some((s) => Number(s?.dayOfWeek) === dow)) {
-        score += 2;
-      }
-      if (
-        lMin !== null &&
-        schedule.some((s) => {
-          const sMin = hhmmToMinutes(s?.startTime);
-          return sMin !== null && Math.abs(lMin - sMin) <= 65;
-        })
-      ) {
-        score += 4;
-      }
-    }
-
-    const lessonLoc = lesson.location || candidate.location || '';
-    if (lessonLoc && canonicalRooms.some((room) => roomsOverlap(lessonLoc, room))) {
-      score += 4;
-    }
-
-    const lessonLecturer = lesson.lecturer || candidate.teacher || '';
-    if (canonicalTeacher && teacherSetsOverlap(lessonLecturer, canonicalTeacher)) {
-      score += 4;
-    }
-
-    total += score;
-  }
-
-  return total / detail.length;
-}
 
 function parseJsonColumn(value, fallback) {
   if (value === undefined || value === null || value === '') return fallback;
@@ -762,16 +662,6 @@ export function createSyncEngine({
               bearer: auth.bearer,
               fetchImpl,
             });
-            // Snapshot pre-Zhiyun course rows (from yjsy/zdbk/courses) BEFORE
-            // matchAndMergeCourses runs, so a later parallel Zhiyun section in
-            // monthly.courses cannot overwrite the student's real teacher/room
-            // before parallel-section disambiguation scores candidates.
-            const preZhiyunById = new Map(
-              db
-                .prepare('SELECT * FROM courses')
-                .all()
-                .map((row) => [row.id, row]),
-            );
             const monthlyMapping = matchAndMergeCourses(db, monthly.courses || []);
             for (const course of monthly.courses || []) {
               ensureCourseAlias(aliases, course, monthlyMapping);
@@ -829,109 +719,8 @@ export function createSyncEngine({
                 candidateEntries.push({course, detail});
               }
 
-              let selectedEntries = candidateEntries;
-              if (candidateEntries.length > 1 && hasOverlappingDates(candidateEntries)) {
-                const canonicalRow = db
-                  .prepare('SELECT * FROM courses WHERE id = ?')
-                  .get(canonicalId);
-                const referenceRow = preZhiyunById.get(canonicalId) || canonicalRow;
-                let best = candidateEntries[0];
-                let bestScore = -1;
-                for (const entry of candidateEntries) {
-                  const score = scoreZhiyunCandidate(entry.course, entry.detail, referenceRow);
-                  if (score > bestScore) {
-                    bestScore = score;
-                    best = entry;
-                  }
-                }
-                selectedEntries = [best];
-
-                // Record the winning Zhiyun section on the course, restore its
-                // teacher/location (undoing any overwrite by a later losing
-                // parallel section), and prune non-ready orphan lessons.
-                const winningZcid = String(best.course.sourceId || '');
-                if (canonicalRow && winningZcid) {
-                  const ids = parseJsonColumn(canonicalRow.source_ids, {});
-                  ids.zhiyun = winningZcid;
-                  const unlocked = Number(canonicalRow.source_locked) !== 1;
-                  const nextTeacher = unlocked
-                    ? cleanTeacherNames(best.course.teacher) ||
-                      cleanTeacherNames(referenceRow?.teacher) ||
-                      canonicalRow.teacher
-                    : canonicalRow.teacher;
-                  const nextLocation = unlocked
-                    ? best.course.location || referenceRow?.location || canonicalRow.location
-                    : canonicalRow.location;
-                  db.prepare(
-                    'UPDATE courses SET source_ids = ?, teacher = ?, location = ?, updated_at = ? WHERE id = ?',
-                  ).run(
-                    JSON.stringify(ids),
-                    nextTeacher,
-                    nextLocation,
-                    new Date().toISOString(),
-                    canonicalId,
-                  );
-                  const removed = db
-                    .prepare(
-                      `DELETE FROM lessons
-                       WHERE course_id = ? AND zhiyun_course_id != '' AND zhiyun_course_id != ?
-                         AND COALESCE(note_status, 'none') != 'ready'`,
-                    )
-                    .run(canonicalId, winningZcid);
-                  if (removed?.changes > 0) {
-                    const remaining = db
-                      .prepare(
-                        `SELECT id FROM lessons WHERE course_id = ?
-                         ORDER BY CASE WHEN date = '' THEN 1 ELSE 0 END, date, start_time, index_num`,
-                      )
-                      .all(canonicalId);
-                    remaining.forEach((row, idx) => {
-                      db.prepare('UPDATE lessons SET index_num = ? WHERE id = ?').run(idx + 1, row.id);
-                    });
-                  }
-                }
-              }
-
-              // Calibrate campus-specific bell times on schedule_json from
-              // actual Zhiyun lesson start/end times (e.g. 18:50 -> 18:00).
-              const selectedLessons = selectedEntries.flatMap((entry) => entry.detail || []);
-              if (selectedLessons.length) {
-                const courseRow = db.prepare('SELECT * FROM courses WHERE id = ?').get(canonicalId);
-                if (courseRow && Number(courseRow.source_locked) !== 1) {
-                  const schedule = parseJsonColumn(courseRow.schedule_json, []);
-                  if (Array.isArray(schedule) && schedule.length) {
-                    let scheduleChanged = false;
-                    for (const slot of schedule) {
-                      const slotDow = Number(slot?.dayOfWeek) || 0;
-                      const slotStartMin = hhmmToMinutes(slot?.startTime);
-                      if (!slotDow || slotStartMin === null) continue;
-                      const match = selectedLessons.find((lesson) => {
-                        if (isoWeekday(lesson.date) !== slotDow) return false;
-                        const lMin = hhmmToMinutes(lesson.startTime);
-                        return lMin !== null && Math.abs(lMin - slotStartMin) <= 65;
-                      });
-                      if (match && match.startTime) {
-                        if (
-                          slot.startTime !== match.startTime ||
-                          (match.endTime && slot.endTime !== match.endTime)
-                        ) {
-                          slot.startTime = match.startTime;
-                          if (match.endTime) slot.endTime = match.endTime;
-                          scheduleChanged = true;
-                        }
-                      }
-                    }
-                    if (scheduleChanged) {
-                      db.prepare(
-                        'UPDATE courses SET schedule_json = ?, updated_at = ? WHERE id = ?',
-                      ).run(JSON.stringify(schedule), new Date().toISOString(), canonicalId);
-                    }
-                  }
-                }
-              }
-
               const mediaQueue = [];
-              for (const {detail} of selectedEntries) {
+              for (const {detail} of candidateEntries) {
                 for (const lesson of detail) {
                   const key = `${canonicalId}|${lesson.zhiyunSubId || `${lesson.date}|${lesson.title}`}`;
                   if (lessonKeys.has(key)) continue;

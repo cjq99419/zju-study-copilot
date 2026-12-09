@@ -321,7 +321,14 @@ function mergeCourse(db, row, incoming, {now, source, sourceId}) {
     return row;
   }
 
-  const schedule = mergeSchedule(row.schedule_json, incoming.schedule);
+  // Academic timetable (yjsy/zdbk) is authoritative for course metadata and schedule;
+  // Zhiyun only links its sourceId and fills missing fields, never overwriting timetable data.
+  const hasAuthoritativeJw = Boolean(row.source_ids?.yjsy || row.source_ids?.zdbk);
+  const isNonAuthoritativeZhiyun = source === 'zhiyun' && hasAuthoritativeJw;
+
+  const schedule = isNonAuthoritativeZhiyun
+    ? row.schedule_json
+    : mergeSchedule(row.schedule_json, incoming.schedule);
   const rules = {
     ...row.rules_json,
     ...(incoming.rules && typeof incoming.rules === 'object' ? incoming.rules : {}),
@@ -333,14 +340,20 @@ function mergeCourse(db, row, incoming, {now, source, sourceId}) {
 
   const nextName = textOr(row.name, incoming.name);
   const nextCode = textOr(row.code, incoming.code);
-  const nextTeacher = cleanTeacherNames(
-    cleanTeacherNames(incoming.teacher) || row.teacher,
-  );
+  const nextTeacher = isNonAuthoritativeZhiyun
+    ? cleanTeacherNames(row.teacher) || cleanTeacherNames(incoming.teacher)
+    : cleanTeacherNames(cleanTeacherNames(incoming.teacher) || row.teacher);
   const incomingSemester = normalizeSemesterLabel(incoming.semester);
   const existingSemester = normalizeSemesterLabel(row.semester);
-  const nextSemester = incomingSemester || existingSemester;
-  const nextCampus = textOr(row.campus, incoming.campus);
-  const nextLocation = textOr(row.location, incoming.location);
+  const nextSemester = isNonAuthoritativeZhiyun
+    ? existingSemester || incomingSemester
+    : incomingSemester || existingSemester;
+  const nextCampus = isNonAuthoritativeZhiyun
+    ? String(row.campus || '').trim() || String(incoming.campus || '').trim()
+    : textOr(row.campus, incoming.campus);
+  const nextLocation = isNonAuthoritativeZhiyun
+    ? String(row.location || '').trim() || String(incoming.location || '').trim()
+    : textOr(row.location, incoming.location);
 
   db.prepare(
     `UPDATE courses SET

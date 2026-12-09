@@ -4,7 +4,7 @@ import path from 'node:path';
 
 export const DEFAULT_APP_SETTINGS=Object.freeze({
  identityType:'yjsy', // 'yjsy' (graduate) | 'zdbk' (undergraduate)
- sources:{jw:true,zhiyun:true,courses:true},
+ sources:{jw:true,zhiyun:true,courses:false},
  syncSchedule:'manual', // 'manual' | 'after30m' | 'nightly'
  autoAlignNotes:true,
  autoExtractHw:true,

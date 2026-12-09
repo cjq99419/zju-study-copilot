@@ -130,7 +130,7 @@
       open: false,
       step: 1,
       identityType: "yjsy",
-      sources: { jw: true, zhiyun: true, courses: true },
+      sources: { jw: true, zhiyun: true, courses: false },
       busy: false,
       status: "",
       modelStatus: "",
@@ -795,10 +795,9 @@
         ? `${relativeTime(pick(lastLog, "startedAt", "started_at") || "") || "—"}`
         : "尚未同步";
       statusStrip.innerHTML = `
-        <span class="sync-pill" title="教务课表数据源"><span class="sync-dot ${dotClass(sources.jw && configured)}"></span>${jwName}</span>
-        <span class="sync-pill" title="智云课堂 PPT 与 ASR"><span class="sync-dot ${dotClass(sources.zhiyun && configured)}"></span>智云课堂</span>
-        <span class="sync-pill" title="学在浙大作业与课件"><span class="sync-dot ${dotClass(sources.courses && configured)}"></span>学在浙大</span>
-        <span class="sync-time">${state.syncRunning ? "正在多源同步…" : `上次同步：${esc(lastLabel)}`}</span>`;
+        <span class="sync-pill" title="教务课表与官方周历"><span class="sync-dot ${dotClass(sources.jw && configured)}"></span>${jwName}</span>
+        <span class="sync-pill" title="智云课堂回放、PPT 与 ASR"><span class="sync-dot ${dotClass(sources.zhiyun && configured)}"></span>智云课堂</span>
+        <span class="sync-time">${state.syncRunning ? "正在同步…" : `上次同步：${esc(lastLabel)}`}</span>`;
     }
 
     const progressBar = document.getElementById("sync-progress");
@@ -1848,7 +1847,7 @@
       <div class="page-header">
         <div>
           <h1 class="page-title">我的课程</h1>
-          <p class="page-subtitle">每门课汇集智云课件 / ASR 转写、学在浙大作业与本地补充资料</p>
+          <p class="page-subtitle">每门课汇集教务课表与智云课堂回放 / PPT / ASR 转写及本地补充资料</p>
         </div>
         <div class="toolbar-group">
           <button type="button" class="btn btn-secondary btn-sm" data-open-upload>${ICONS.upload} 上传本地课件 / ASR</button>
@@ -3072,7 +3071,7 @@
                 </div>`
               : `<div class="privacy-callout" style="margin-bottom:12px">
                   <span class="privacy-callout-icon">${ICONS.shield}</span>
-                  <div>还没有保存浙大账号。填写后可测试登录并开始同步课表、智云课堂与学在浙大。</div>
+                  <div>还没有保存浙大账号。填写后可测试登录并同步教务课表与智云课堂。</div>
                   ${
                     state.zjuTestResult
                       ? `<span class="badge ${state.zjuTestResult.ok ? "badge-emerald" : "badge-rose"}">${esc(
@@ -3118,9 +3117,8 @@
           <h3 class="settings-card-title">数据源与自动同步</h3>
           <p class="settings-card-desc">选择同步哪些学校系统。关闭某源不会删除已经同步到本机的内容。</p>
           ${[
-            { key: "jw", title: settings.identityType === "zdbk" ? "本科教务课表 (zdbk)" : "研究生教务课表 (yjsy)", sub: "课程、时间、地点、教师与学期" },
-            { key: "zhiyun", title: "智云课堂 (PPT 与 ASR)", sub: "每讲回放链接、课件与语音转写" },
-            { key: "courses", title: "学在浙大 (作业与课件)", sub: "正式作业要求、附件与截止时间" }
+            { key: "jw", title: settings.identityType === "zdbk" ? "本科教务课表 (zdbk)" : "研究生教务课表 (yjsy)", sub: "课程、官方教学周历、时间、地点、教师与教务备注" },
+            { key: "zhiyun", title: "智云课堂 (PPT 与 ASR)", sub: "每讲回放链接、课件与语音转写" }
           ]
             .map(
               (row) => `
@@ -3658,7 +3656,6 @@
               <div style="display:flex;gap:14px;flex-wrap:wrap;padding:6px 0">
                 <label class="source-check-row"><input type="checkbox" data-ob-src="jw" ${ob.sources.jw ? "checked" : ""}/> 教务课表</label>
                 <label class="source-check-row"><input type="checkbox" data-ob-src="zhiyun" ${ob.sources.zhiyun ? "checked" : ""}/> 智云课堂 PPT & ASR</label>
-                <label class="source-check-row"><input type="checkbox" data-ob-src="courses" ${ob.sources.courses ? "checked" : ""}/> 学在浙大作业</label>
               </div>
             </div>
 
