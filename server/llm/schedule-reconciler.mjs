@@ -46,12 +46,16 @@ export function buildWeekReferenceTable(term) {
   const totalWeeks = Math.min(Math.max(Number(term?.totalWeeks) || 18, 1), 30);
   const rows = [];
   for (let w = 1; w <= totalWeeks; w += 1) {
-    const mon = new Date(week1MondayMs + (w - 1) * 7 * 86400000);
-    const sun = new Date(mon.getTime() + 6 * 86400000);
+    const monMs = week1MondayMs + (w - 1) * 7 * 86400000;
+    const days = {};
+    for (let d = 1; d <= 7; d += 1) {
+      days[d] = formatUtcIso(new Date(monMs + (d - 1) * 86400000));
+    }
     rows.push({
       week: w,
-      monday: formatUtcIso(mon),
-      sunday: formatUtcIso(sun)
+      monday: days[1],
+      sunday: days[7],
+      days
     });
   }
   return rows;
