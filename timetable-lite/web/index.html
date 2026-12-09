@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>浙大研究生课表导入 · 快速结构化 / AI 备注校准</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="container topbar-inner">
+        <div class="brand">
+          <span class="brand-mark">求是</span>
+          <div>
+            <div class="brand-title">浙大研究生课表生成</div>
+            <div class="brand-sub">研究生教务系统 (yjsy) 唯一数据源 · 自动识别校区作息与官方教学周历</div>
+          </div>
+        </div>
+        <div id="topbar-actions" class="topbar-actions"></div>
+      </div>
+    </header>
+
+    <main class="container main-wrap">
+      <section id="app-root"></section>
+    </main>
+
+    <div id="captcha-modal" class="modal-backdrop" hidden></div>
+    <div id="toast-host" class="toast-host" aria-live="polite"></div>
+
+    <script src="/app.js" defer></script>
+  </body>
+</html>

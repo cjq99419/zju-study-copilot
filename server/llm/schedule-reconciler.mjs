@@ -154,57 +154,55 @@ const SYSTEM_PROMPT = [
   '6. 仅输出合法 JSON 对象：{"proposals":[{"courseId":"...","action":"update"|"keep","reason":"...","evidence":"...","warnings":["..."],"proposedSchedule":[{"dayOfWeek":6,"startPeriod":2,"endPeriod":5,"startTime":"08:50","endTime":"12:25","weeks":[5,7],"room":"..."}]}]}。'
 ].join('\n');
 
-export async function reconcileSchedulesFromRemarks({
-  db,
-  llmStore,
+export async function reconcileCourseListWithLlm({
+  courses = [],
+  model,
   academicCalendar = null,
   fetchImpl = fetch
 } = {}) {
-  if (!db) throw Object.assign(new Error('缺少数据库实例'), { status: 500 });
-
-  const model =
-    llmStore?.resolveForRole?.('align') ||
-    llmStore?.resolveForRole?.('copilot') ||
-    null;
   if (!model) {
     throw Object.assign(
-      new Error('尚未配置可用 AI 模型，请先在「同步与设置 → AI 模型」中绑定模型后再按备注校对课表。'),
+      new Error('尚未配置可用 AI 模型，无法执行高级模式备注校准。'),
       { status: 503 }
     );
   }
 
-  const rows = db
-    .prepare('SELECT * FROM courses WHERE COALESCE(is_demo, 0) = 0 ORDER BY name COLLATE NOCASE, id')
-    .all();
-
   const candidates = [];
-  for (const row of rows) {
-    const rules = parseJsonColumn(row.rules_json, {});
-    const officialRemark = String(rules?.notes || '').trim();
-    const currentSchedule = parseJsonColumn(row.schedule_json, []);
+  for (const item of Array.isArray(courses) ? courses : []) {
+    if (!item || typeof item !== 'object') continue;
+    const courseId = String(item.id || item.courseId || item.sourceId || '').trim();
+    if (!courseId) continue;
+    const officialRemark = String(item.officialRemark ?? item.rules?.notes ?? '').trim();
     if (!officialRemark) continue;
+    const currentSchedule = Array.isArray(item.currentSchedule)
+      ? item.currentSchedule
+      : Array.isArray(item.schedule)
+        ? item.schedule
+        : [];
     candidates.push({
-      row,
-      courseId: row.id,
-      name: row.name,
-      teacher: row.teacher || '',
-      semester: row.semester || '',
-      campus: row.campus || '',
-      location: row.location || '',
-      currentSchedule: Array.isArray(currentSchedule) ? currentSchedule : [],
+      courseId,
+      name: String(item.name || '').trim(),
+      teacher: String(item.teacher || '').trim(),
+      semester: String(item.semester || '').trim(),
+      campus: String(item.campus || '').trim(),
+      location: String(item.location || '').trim(),
+      meta: item.meta && typeof item.meta === 'object' ? item.meta : {},
+      currentSchedule,
       officialRemark
     });
   }
 
   const currentTerm =
     academicCalendar?.currentTerm ||
-    (Array.isArray(academicCalendar?.terms) ? academicCalendar.terms[academicCalendar.terms.length - 1] : null) ||
+    (Array.isArray(academicCalendar?.terms)
+      ? academicCalendar.terms[academicCalendar.terms.length - 1]
+      : null) ||
     null;
 
   if (!candidates.length) {
     return {
       ok: true,
-      model: { id: model.id, name: model.name, model: model.model },
+      model: { id: model.id || 'default', name: model.name || model.model, model: model.model },
       calendarTerm: currentTerm,
       proposals: []
     };
@@ -230,6 +228,7 @@ export async function reconcileSchedulesFromRemarks({
       name: c.name,
       semester: c.semester,
       campus: c.campus,
+      ...(Object.keys(c.meta).length ? { structuredMeta: c.meta } : {}),
       currentSchedule: c.currentSchedule,
       officialRemark: c.officialRemark
     }))
@@ -252,7 +251,6 @@ export async function reconcileSchedulesFromRemarks({
 
   const parsed = extractJsonObject(result?.content);
   const rawProposals = Array.isArray(parsed?.proposals) ? parsed.proposals : [];
-  const byId = new Map(candidates.map((c) => [c.courseId, c]));
   const proposals = [];
 
   for (const candidate of candidates) {
@@ -288,11 +286,56 @@ export async function reconcileSchedulesFromRemarks({
     });
   }
 
-  void byId;
   return {
     ok: true,
-    model: { id: model.id, name: model.name, model: model.model },
+    model: { id: model.id || 'default', name: model.name || model.model, model: model.model },
     calendarTerm: currentTerm,
     proposals
   };
+}
+
+export async function reconcileSchedulesFromRemarks({
+  db,
+  llmStore,
+  academicCalendar = null,
+  fetchImpl = fetch
+} = {}) {
+  if (!db) throw Object.assign(new Error('缺少数据库实例'), { status: 500 });
+
+  const model =
+    llmStore?.resolveForRole?.('align') ||
+    llmStore?.resolveForRole?.('copilot') ||
+    null;
+  if (!model) {
+    throw Object.assign(
+      new Error('尚未配置可用 AI 模型，请先在「同步与设置 → AI 模型」中绑定模型后再按备注校对课表。'),
+      { status: 503 }
+    );
+  }
+
+  const rows = db
+    .prepare('SELECT * FROM courses WHERE COALESCE(is_demo, 0) = 0 ORDER BY name COLLATE NOCASE, id')
+    .all();
+
+  const courses = rows.map((row) => {
+    const rules = parseJsonColumn(row.rules_json, {});
+    const currentSchedule = parseJsonColumn(row.schedule_json, []);
+    return {
+      courseId: row.id,
+      name: row.name,
+      teacher: row.teacher || '',
+      semester: row.semester || '',
+      campus: row.campus || '',
+      location: row.location || '',
+      currentSchedule: Array.isArray(currentSchedule) ? currentSchedule : [],
+      officialRemark: String(rules?.notes || '').trim()
+    };
+  });
+
+  return reconcileCourseListWithLlm({
+    courses,
+    model,
+    academicCalendar,
+    fetchImpl
+  });
 }

@@ -342,29 +342,70 @@ export async function fetchYjsyTimetable(
     if (!res || !res.ok) continue;
 
     const payload = await readJson(res);
-    const kcbMap =
-      payload?.result?.kcbMap ?? payload?.data?.kcbMap ?? payload?.kcbMap;
-    if (!kcbMap || typeof kcbMap !== 'object') continue;
-
-    for (const dayKey of Object.keys(kcbMap)) {
-      const dayBucket = kcbMap[dayKey];
-      if (!dayBucket || typeof dayBucket !== 'object') continue;
-      for (const periodKey of Object.keys(dayBucket)) {
-        for (const item of cellItems(dayBucket[periodKey])) {
-          addYjsyItem(courses, seenSlots, item, {
-            pkxq,
-            dayKey,
-            defaultPeriod: periodKey,
-            academicYear,
-          });
+    const resultObj = payload?.result ?? payload?.data ?? payload ?? {};
+    const kcbMap = resultObj?.kcbMap;
+    if (kcbMap && typeof kcbMap === 'object') {
+      for (const dayKey of Object.keys(kcbMap)) {
+        const dayBucket = kcbMap[dayKey];
+        if (!dayBucket || typeof dayBucket !== 'object') continue;
+        for (const periodKey of Object.keys(dayBucket)) {
+          for (const item of cellItems(dayBucket[periodKey])) {
+            addYjsyItem(courses, seenSlots, item, {
+              pkxq,
+              dayKey,
+              defaultPeriod: periodKey,
+              academicYear,
+            });
+          }
         }
       }
     }
+
+    // Also include official unscheduled / pending-notification courses (`sjddList`)
+    // returned alongside `kcbMap` on the student's yjsy timetable page.
+    const sjddList = Array.isArray(resultObj?.sjddList) ? resultObj.sjddList : [];
+    for (const item of sjddList) {
+      if (!item || typeof item !== 'object') continue;
+      const name = String(item.kcmc ?? item.kcmcVo ?? '').trim();
+      const courseId = String(
+        pickFirst(item.id, item.kcbjId, item.kcbj_id, item.kckId, item.bjbh, name),
+      ).trim();
+      if (!courseId || courses.has(courseId)) continue;
+      const termCode = String(pickFirst(item.pkxq, pkxq));
+      const termLabel = String(pickFirst(item.pkxqMc, YJSY_TERMS[termCode] || termCode));
+      const semester = normalizeSemesterLabel(termLabel, academicYear) || String(academicYear);
+      const teacher = cleanTeacherNames(pickFirst(item.zjjsXm, item.xm, item.jsxm, item.teacher));
+      const campus = String(pickFirst(item.skxq_dictText, item.skxq, item.xqmc, item.kkxyMc)).trim();
+      const noteParts = [
+        String(item.sjddBz || '').trim(),
+        String(item.bz || '').trim(),
+      ].filter(Boolean);
+      const course = {
+        source: 'yjsy',
+        sourceId: courseId,
+        code: String(pickFirst(item.kckId, item.bjbh, courseId)).trim(),
+        name: name || courseId,
+        teacher,
+        semester,
+        campus: /^\d+$/.test(campus) ? '' : campus,
+        location: '',
+        schedule: [],
+        meta: {
+          unscheduled: true,
+          scheduleNotice: String(item.sjddBz || '').trim(),
+          studyMode: item.qrfqr === '2' ? '非全日制' : item.qrfqr === '1' ? '全日制' : '',
+        },
+      };
+      if (noteParts.length) {
+        course.rules = {notes: [...new Set(noteParts)].join('；')};
+      }
+      courses.set(courseId, course);
+    }
   }
 
-  // Fetch verbatim official class remarks (`bz`) from `py/pyKcbj/queryById`
-  // so users (and the optional LLM schedule reconciler) can inspect and
-  // confirm any remark-based adjustments explicitly.
+  // Fetch verbatim official class remarks (`bz`) and structured metadata from
+  // `py/pyKcbj/queryById` so Fast Mode shows structured badges/remarks and
+  // Advanced Mode can reconcile schedules accurately.
   const courseList = [...courses.values()];
   await Promise.all(
     courseList.map(async (course) => {
@@ -377,10 +418,25 @@ export async function fetchYjsyTimetable(
         });
         if (!res || !res.ok) return;
         const payload = await readJson(res);
-        const bz = String(payload?.result?.bz || '').trim();
-        if (bz) {
+        const det = payload?.result;
+        if (!det || typeof det !== 'object') return;
+        const bz = String(det.bz || '').trim();
+        if (bz && !course.meta?.unscheduled) {
+          course.rules = {...(course.rules || {}), notes: bz};
+        } else if (bz && course.meta?.unscheduled && !course.rules?.notes) {
           course.rules = {...(course.rules || {}), notes: bz};
         }
+        const dictCampus = String(det.skxq_dictText || '').trim();
+        if (!course.campus && dictCampus) {
+          course.campus = dictCampus;
+        }
+        const meta = {...(course.meta || {})};
+        if (det.qrfqr_dictText) meta.studyMode = String(det.qrfqr_dictText).trim();
+        if (det.pkyx_dictText) meta.schedulingDept = String(det.pkyx_dictText).trim();
+        if (det.pkppzt_dictText) meta.scheduleStatus = String(det.pkppzt_dictText).trim();
+        if (typeof det.ypxs === 'number') meta.scheduledHours = det.ypxs;
+        if (det.bjbh) meta.classCode = String(det.bjbh).trim();
+        if (Object.keys(meta).length) course.meta = meta;
       } catch {
         /* best-effort remark fetch */
       }
