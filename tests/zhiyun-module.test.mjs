@@ -458,6 +458,58 @@ describe('智云课堂绑定与单课采集（A1–A9 offline）', () => {
     }
   });
 
+  it('只有一个候选且学期写作秋/秋冬时直接自动绑定，不弹窗', async () => {
+    const app = await startApp();
+    try {
+      assert.equal(app.api.zhiyunBinding._private.sameSemester('2026-2027 秋', '2026-2027 秋冬'), true);
+      assert.equal(app.api.zhiyunBinding._private.sameSemester('2026-2027 春', '2026-2027 春夏'), true);
+      assert.equal(app.api.zhiyunBinding._private.sameSemester('2026-2027 秋', '2027-2028 秋冬'), false);
+      const course = await createCourse(app, { semester: '2026-2027 秋冬' });
+      app.state.monthPayload = {
+        list: [{ course: [{
+          course_id: 'zc-only',
+          title: '工程管理导论',
+          course_code: 'GM101',
+          teachers: [{ realname: '林教授' }],
+          term_name: '2026-2027 秋',
+          room_name: '教九-305',
+          sub_id: 'zc-only-lesson',
+          sub_title: '唯一候选·第1讲',
+          course_begin: '2026-09-22 13:25:00',
+          course_over: '2026-09-22 16:00:00',
+          lecturer_name: '林教授'
+        }] }]
+      };
+      app.state.details = {
+        'zc-only': LECTURE_SEEDS.map((lecture) => ({
+          ...lecture,
+          title: `唯一候选·${lecture.title}`,
+          start: '13:25',
+          end: '16:00',
+          lecturer: '林教授',
+          room: '教九-305'
+        }))
+      };
+      const discovery = await app.request('/api/zhiyun/discover', {
+        method: 'POST',
+        body: { courseId: course.id }
+      });
+      assert.equal(discovery.status, 200);
+      assert.equal(discovery.json.candidates.length, 1);
+      assert.equal(discovery.json.candidates[0].semesterConflict, false);
+      assert.equal(discovery.json.autoBindable, true);
+      const collect = await app.request('/api/zhiyun/collect', {
+        method: 'POST',
+        body: { courseId: course.id, mode: 'update' }
+      });
+      assert.equal(collect.status, 200);
+      assert.equal(collect.json.autoBound, true);
+      assert.equal(collect.json.binding.zhiyunCourseId, 'zc-only');
+    } finally {
+      await app.close();
+    }
+  });
+
   it('同名同教师同代码的平行班同分时返回候选，不自动绑定', async () => {
     const app = await startApp();
     try {

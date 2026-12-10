@@ -5559,3 +5559,75 @@ button {
   color: var(--ink-muted);
   font-size: 12px;
 }
+
+/* Timetable import step 3: confirm and fix */
+.tlt-confirm { padding: 4px 0 2px; }
+.tlt-confirm.is-compact { padding: 0; }
+.tlt-confirm-head h2 { margin: 6px 0 6px; font-size: 22px; letter-spacing: -0.03em; }
+.tlt-confirm-head p { margin: 0 0 14px; color: var(--ink-secondary); font-size: 12.5px; line-height: 1.65; }
+.tlt-confirm-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.tlt-confirm-summary > span {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  padding: 5px 9px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  color: var(--ink-muted);
+  font-size: 11.5px;
+}
+.tlt-confirm-summary b { color: var(--ink-primary); font-size: 14px; }
+.tlt-confirm-summary .tlt-confirm-mode { margin-left: auto; color: var(--accent); border-color: var(--accent-soft); background: var(--accent-soft); }
+.tlt-confirm-list { display: flex; flex-direction: column; gap: 8px; margin: 12px 0; }
+.tlt-confirm-course {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 11px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  background: var(--bg-surface);
+  cursor: pointer;
+}
+.tlt-confirm-course.is-selected { border-color: rgba(29, 91, 191, 0.32); background: rgba(29, 91, 191, 0.04); }
+.tlt-confirm-course input { margin-top: 3px; accent-color: var(--accent); }
+.tlt-confirm-course-main { min-width: 0; display: flex; flex-direction: column; gap: 6px; flex: 1; }
+.tlt-confirm-course-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.tlt-confirm-course-head b { font-size: 13px; }
+.tlt-confirm-course-head em { color: var(--ink-muted); font-size: 11px; font-style: normal; }
+.tlt-confirm-diff { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.tlt-confirm-diff-col { min-width: 0; padding: 7px 8px; border-radius: 7px; background: var(--bg-subtle); font-size: 11.5px; line-height: 1.55; }
+.tlt-confirm-diff-col.is-after { background: rgba(16, 122, 87, 0.07); }
+.tlt-confirm-diff-col small { display: block; margin-bottom: 3px; color: var(--ink-muted); font-size: 10px; font-weight: 700; }
+.tlt-confirm-reason, .tlt-confirm-evidence, .tlt-confirm-warning { display: block; font-size: 11.5px; line-height: 1.55; color: var(--ink-secondary); }
+.tlt-confirm-evidence { color: var(--ink-muted); }
+.tlt-confirm-warning { color: var(--amber); }
+.tlt-confirm-empty {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 12px;
+  margin: 12px 0;
+  border: 1px dashed var(--border-subtle);
+  border-radius: 9px;
+  color: var(--ink-secondary);
+  font-size: 12px;
+}
+.tlt-confirm-unchanged { margin: 10px 0 0; color: var(--ink-muted); font-size: 11.5px; line-height: 1.7; }
+.tlt-confirm-plain-course { display: inline-block; margin-right: 8px; padding: 2px 7px; border-radius: 999px; background: var(--bg-subtle); color: var(--ink-secondary); }
+.tlt-confirm-actions { display: flex; justify-content: flex-end; gap: 8px; padding-top: 14px; border-top: 1px solid var(--border-subtle); margin-top: 14px; }
+.tlt-confirm-modal { width: min(760px, 100%); }
+.tlt-confirm-modal .modal-body { padding-top: 16px; }
+@media (max-width: 640px) {
+  .tlt-confirm-diff { grid-template-columns: 1fr; }
+  .tlt-confirm-actions { flex-direction: column-reverse; }
+  .tlt-confirm-actions .btn { width: 100%; }
+  .tlt-confirm-summary .tlt-confirm-mode { margin-left: 0; }
+}

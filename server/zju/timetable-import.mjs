@@ -38,6 +38,7 @@ const PROJECT_ROOT = path.resolve(__dirname, '../..');
 
 export const CUSTOM_TIMETABLE_MODEL_ID = 'timetable-custom';
 const CHALLENGE_TTL_MS = 5 * 60 * 1000;
+const IMPORT_PREVIEW_TTL_MS = 15 * 60 * 1000;
 const COURSE_COLORS = [
   '#1749A0',
   '#0F6B5C',
@@ -216,11 +217,17 @@ export function createTimetableImporter({
 
   // Pending CAPTCHA challenges: cookies only, never passwords.
   const challengeJars = new Map();
+  // Import previews are server-side, short-lived drafts. The confirmation
+  // screen may only toggle which already-generated calibration to apply.
+  const importPreviews = new Map();
 
   function cleanupChallenges() {
     const now = Date.now();
     for (const [token, entry] of challengeJars.entries()) {
       if (now - entry.createdAt > CHALLENGE_TTL_MS) challengeJars.delete(token);
+    }
+    for (const [token, entry] of importPreviews.entries()) {
+      if (now - entry.createdAt > IMPORT_PREVIEW_TTL_MS) importPreviews.delete(token);
     }
   }
 
@@ -655,6 +662,35 @@ export function createTimetableImporter({
       settingsPatch.academicCalendar = calendar;
     }
 
+    if (input.preview === true) {
+      cleanupChallenges();
+      const confirmationToken = randomToken();
+      importPreviews.set(confirmationToken, {
+        courses,
+        importMeta,
+        settingsPatch,
+        mode,
+        createdAt: Date.now(),
+      });
+      return {
+        ok: true,
+        preview: true,
+        stored: false,
+        confirmationToken,
+        expiresAt: new Date(Date.now() + IMPORT_PREVIEW_TTL_MS).toISOString(),
+        mode,
+        fetchedAt: importMeta.fetchedAt,
+        importedAt,
+        academicYear,
+        calendarTerm,
+        bellProfile,
+        model: usedModel,
+        warning,
+        summary,
+        courses: courses.map((course) => ({ ...course, dbId: '' })),
+      };
+    }
+
     let stored;
     db.exec('BEGIN');
     try {
@@ -689,14 +725,84 @@ export function createTimetableImporter({
     };
   }
 
+  function confirmTimetable(token, selections = {}) {
+    cleanupChallenges();
+    const key = text(token);
+    const preview = importPreviews.get(key);
+    if (!preview) {
+      throw httpError('导入确认已过期，请重新拉取课表。', 409);
+    }
+    importPreviews.delete(key);
+    const choice = selections && typeof selections === 'object' ? selections : {};
+    const courses = preview.courses.map((course) => {
+      const calibrated = Boolean(course.calibration?.changed);
+      const useCalibrated = calibrated && choice[course.id] !== false;
+      return {
+        ...course,
+        useCalibrated,
+        schedule: useCalibrated ? course.calibratedSchedule : course.rawSchedule,
+        calibration: course.calibration
+          ? { ...course.calibration, changed: useCalibrated }
+          : null,
+      };
+    });
+    const calibratedCourses = courses.filter((course) => course.useCalibrated).length;
+    const importMeta = {
+      ...preview.importMeta,
+      summary: { ...preview.importMeta.summary, calibratedCourses },
+    };
+    const settingsPatch = {
+      ...preview.settingsPatch,
+      timetableImport: importMeta,
+    };
+    let stored;
+    db.exec('BEGIN');
+    try {
+      stored = storeCourses({
+        courses,
+        mode: preview.mode,
+        academicYear: importMeta.academicYear,
+        importedAt: importMeta.importedAt,
+      });
+      settingsStore.update(settingsPatch);
+      db.exec('COMMIT');
+    } catch (error) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        /* 回滚失败时保留原始异常 */
+      }
+      throw error;
+    }
+    return {
+      ok: true,
+      stored: true,
+      mode: preview.mode,
+      fetchedAt: importMeta.fetchedAt,
+      importedAt: importMeta.importedAt,
+      academicYear: importMeta.academicYear,
+      calendarTerm: importMeta.calendarTerm,
+      bellProfile: importMeta.bellProfile,
+      model: importMeta.model,
+      warning: importMeta.warning,
+      summary: importMeta.summary,
+      courses: courses.map((course) => ({
+        ...course,
+        dbId: stored.mapping[`yjsy:${course.sourceId}`] || '',
+      })),
+    };
+  }
+
   function close() {
     challengeJars.clear();
+    importPreviews.clear();
   }
 
   return {
     getConfig,
     saveModel,
     importTimetable,
+    confirmTimetable,
     getActiveModel: () => activeModel(),
     close,
     _challengeCount: () => challengeJars.size,

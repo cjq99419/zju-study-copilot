@@ -81,11 +81,27 @@ function normalizePerson(value) {
     .toLowerCase();
 }
 
+function semesterIdentity(raw) {
+  const normalized = normalizeSemesterLabel(raw);
+  if (!normalized) return null;
+  const match = /^(\d{4})(?:-(\d{4}))?\s*(.*)$/.exec(normalized);
+  const yearStart = match ? match[1] : '';
+  const seasonText = match ? match[3] : normalized;
+  let season = '';
+  if (/秋冬|秋|冬/.test(seasonText)) season = '秋冬';
+  else if (/春夏|春|夏/.test(seasonText)) season = '春夏';
+  else if (/短学期/.test(seasonText)) season = '短学期';
+  return { normalized, yearStart, season };
+}
+
 function sameSemester(left, right) {
-  const a = normalizeSemesterLabel(left);
-  const b = normalizeSemesterLabel(right);
+  const a = semesterIdentity(left);
+  const b = semesterIdentity(right);
   if (!a || !b) return null;
-  return a === b;
+  if (a.normalized === b.normalized) return true;
+  if (!a.season || !b.season || a.season !== b.season) return false;
+  if (a.yearStart && b.yearStart && a.yearStart !== b.yearStart) return false;
+  return true;
 }
 
 function weekdayOf(date) {
@@ -256,6 +272,9 @@ function candidateFromCourse(course, detail, target) {
     teacherConflict,
     semesterConflict: semesterMatch === false,
     teacherKey: teachers.map(normalizePerson).sort().join('|'),
+    teacherOverlap,
+    nameExact,
+    namePartial,
     roomKey: normalizePerson(candidateRoom),
     roomMatch,
     timePrecision: time.timePrecision,
@@ -426,8 +445,15 @@ export function createZhiyunBindingService({ db, vault, fetchImpl = fetch } = {}
       (candidates.length === 1
         ? (top.exactTime || top.roomMatch)
         : (timeLeads || roomLeads));
+    // 只有一个候选时不再让用户从 1 个里选 1 个：教师或课程名任一对上
+    // 就直接绑定。学期写法差异（秋/秋冬、春/春夏）已在 sameSemester 归一。
+    const singleCandidate =
+      Boolean(top) &&
+      candidates.length === 1 &&
+      (top.teacherOverlap || top.nameExact || top.namePartial);
     const autoBindable = Boolean(
-      top &&
+      singleCandidate ||
+      (top &&
         top.coreMatch &&
         !top.teacherConflict &&
         !top.semesterConflict &&
@@ -435,7 +461,7 @@ export function createZhiyunBindingService({ db, vault, fetchImpl = fetch } = {}
         (
           uniquePrecise ||
           (top.score >= 75 && (candidates.length === 1 || margin >= 15))
-        )
+        ))
     );
     if (top) top.autoBindable = autoBindable;
 

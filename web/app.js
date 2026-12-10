@@ -169,7 +169,9 @@
       importSource: "",
       progress: { pct: 0, stage: 0, timer: null },
       error: "",
-      showRaw: false,
+      preview: null,
+      confirmSelections: new Set(),
+      confirming: false,
       reimportMode: "advanced",
       settingsEditingAccount: false
     }
@@ -722,7 +724,7 @@
     if (backdrop) backdrop.hidden = !state.mobileMenuOpen;
 
     const navItems = [
-      { id: "schedule", label: "课表与日程", icon: "calendar", badge: "" },
+      { id: "schedule", label: "我的课表", icon: "calendar", badge: "" },
       { id: "courses", label: "我的课程", icon: "book", badge: state.courses.length ? String(state.courses.length) : "" },
       { id: "settings", label: "同步与设置", icon: "settings", badge: "" }
     ];
@@ -1825,12 +1827,6 @@
           } · ${esc(profileLabel)}</p>
         </div>
         <div class="toolbar-group">
-          <button type="button" class="btn btn-secondary btn-sm" data-reconcile-schedule>${ICONS.sparkles} 按教务备注校对${
-            (() => {
-              const cnt = state.courses.filter((c) => !c.isDemo && String(pick(c, "rules")?.notes || "").trim()).length;
-              return cnt ? ` (${cnt})` : "";
-            })()
-          }</button>
           <button type="button" class="btn btn-secondary btn-sm" data-refresh-schedule>${ICONS.refresh} 刷新教务课表</button>
           <button type="button" class="btn btn-primary btn-sm" data-export-ics>${ICONS.download} 导出 .ics 日历</button>
         </div>
@@ -2299,7 +2295,7 @@
         <strong>该课程或课次已不存在</strong>
         <span>演示数据可能已被清除，或课程已被删除。</span>
         <div class="toolbar-group" style="justify-content:center">
-          <button type="button" class="btn btn-primary btn-sm" data-nav="schedule">返回课表与日程</button>
+          <button type="button" class="btn btn-primary btn-sm" data-nav="schedule">返回我的课表</button>
           <button type="button" class="btn btn-secondary btn-sm" data-nav="courses">查看我的课程</button>
         </div>
       </div>`;
@@ -4741,10 +4737,7 @@
       .join("；");
   };
 
-  const effectiveScheduleFor = (course) => {
-    if (state.timetable.showRaw) return courseRawSchedule(course);
-    return courseSchedule(course);
-  };
+  const effectiveScheduleFor = (course) => courseSchedule(course);
 
   const timetableWeekHasClass = (week) =>
     timetableCourses().some((course) =>
@@ -4794,8 +4787,8 @@
     return `<div class="tlt-page">
       <section class="tlt-hero">
         <span class="tlt-kicker">首次使用 · 单页完成</span>
-        <h1>一次导入，课表即用。</h1>
-        <p>登录研究生教务，选择快速或高级模式，直接得到完整课表。不用在多个页面之间来回跳，也不必先配置模型。</p>
+        <h1>导入、校准，再确认固定。</h1>
+        <p>登录研究生教务，拉取并校准后先进入确认页；确认并固定后才写入主课表。</p>
         <ul class="tlt-points">
           <li>${ICONS.check}单页完成导入</li>
           <li>${ICONS.check}高级模式免填 API Key</li>
@@ -4803,7 +4796,13 @@
         </ul>
       </section>
       <section class="tlt-import-card card">
-        ${state.timetable.importing ? renderTimetableProgress() : renderTimetableImportForm(mode, advancedAvailable, savedAccount)}
+        ${
+          state.timetable.importing
+            ? renderTimetableProgress()
+            : state.timetable.preview
+              ? renderTimetableConfirm(false)
+              : renderTimetableImportForm(mode, advancedAvailable, savedAccount)
+        }
       </section>
       <p class="tlt-foot">${ICONS.shield}账号凭据只加密保存在本机 · 课表写入本地 SQLite</p>
     </div>`;
@@ -4856,7 +4855,7 @@
             ? `<div class="tlt-error">${ICONS.alert}<span>${esc(state.timetable.error)}</span></div>`
             : ""
         }
-        <button type="submit" class="btn btn-primary tlt-submit" ${state.timetable.importing ? "disabled" : ""}>${ICONS.sparkles}生成完整课表 ${ICONS.arrowRight}</button>
+        <button type="submit" class="btn btn-primary tlt-submit" ${state.timetable.importing ? "disabled" : ""}>${ICONS.sparkles}拉取并生成确认稿 ${ICONS.arrowRight}</button>
         <p class="tlt-form-note">${ICONS.shield}预计 20 秒 · 课表写入本地 SQLite · 不读取你的其他教务数据</p>
       </form>`;
   };
@@ -4866,7 +4865,7 @@
     { p: 22, label: "读取排课网格与未排课通知" },
     { p: 46, label: "匹配官方教学周历" },
     { p: 70, label: mode === "advanced" ? "内置模型校准教务备注" : "跳过 AI 校准" },
-    { p: 88, label: "写入本地课表" }
+    { p: 88, label: "生成导入确认稿" }
   ];
 
   const renderTimetableProgress = (compact = false) => {
@@ -4883,7 +4882,7 @@
         <span class="spinner"></span>
         <div>
           <span class="tlt-kicker">导入进度 · ${mode === "advanced" ? "高级模式" : "快速模式"}</span>
-          <h2>正在生成课表…</h2>
+          <h2>正在拉取并校准课表…</h2>
           <p data-tt-progress-detail>${esc(steps[active].label)}</p>
         </div>
         <strong data-tt-progress-pct>${Math.round(pct)}%</strong>
@@ -4902,7 +4901,7 @@
           })
           .join("")}
       </ol>
-      <p class="tlt-progress-foot">${compact ? "完成后会关闭此窗口并刷新课表。" : "完成后会自动进入课表，无需停留在本页。"}</p>
+      <p class="tlt-progress-foot">${compact ? "拉取完成后进入确认页；确认并固定后才替换课表。" : "拉取完成后先进入导入确认页，确认并固定后才写入主课表。"}</p>
     </div>`;
   };
 
@@ -4919,9 +4918,6 @@
         : timetablePeriods()[10].start === "18:00"
           ? "1–14 节 · 工程师学院作息"
           : "1–14 节 · 标准作息";
-    const rawBanner = state.timetable.showRaw
-      ? `<div class="tlt-raw-banner">${ICONS.alert}<span>正在查看教务原始排课（未校准），虚线块为存在差异的课程。</span><span class="tlt-spacer"></span><button type="button" class="tlt-link" data-tt-show-cal>切回校准后</button></div>`
-      : "";
     const dots = [];
     for (let w = 1; w <= info.totalWeeks; w += 1) {
       const has = timetableWeekHasClass(w);
@@ -4936,7 +4932,7 @@
     return `<div class="tlt-page">
       <section class="tlt-summary">
         <div class="tlt-summary-main">
-          <div class="tlt-kicker-row"><span class="tlt-kicker">我的课表</span>${state.timetable.showRaw ? '<span class="badge badge-neutral">原始排课视图</span>' : ""}</div>
+          <div class="tlt-kicker-row"><span class="tlt-kicker">我的课表</span></div>
           <h1 class="tlt-semester">${esc(semesterLabel())}</h1>
           <div class="tlt-sync-line">
             <span class="sync-dot"></span>
@@ -4946,12 +4942,9 @@
           </div>
           <div class="tlt-chips">
             <button type="button" class="tlt-chip tlt-chip-button" data-tt-bell>${ICONS.clock}${esc(engLabel)}</button>
-            <span class="tlt-chip ${mode === "advanced" ? "tlt-chip-blue" : ""}">${ICONS.sparkles}${mode === "advanced" ? `高级模式 · 校准 ${calibratedCourseCount()} 门` : "快速模式 · 纯结构化"}</span>
-            ${cfg.warning ? `<span class="tlt-chip" style="color:var(--amber);border-color:rgba(180,83,9,0.22);background:var(--amber-soft)" title="${esc(cfg.warning)}">${ICONS.alert}模型校准回退</span>` : ""}
           </div>
         </div>
         <div class="tlt-actions">
-          <button type="button" class="btn btn-secondary btn-sm" data-tt-compare>${ICONS.arrowRight}对比原始 / 校准</button>
           <button type="button" class="btn btn-secondary btn-sm" data-tt-export>${ICONS.download}导出 .ics</button>
           <button type="button" class="btn btn-soft btn-sm" data-tt-reimport>${ICONS.refresh}重新导入 / 切换模式</button>
         </div>
@@ -4967,7 +4960,6 @@
             ${week !== currentTimetableWeek() ? `<button type="button" class="btn btn-secondary btn-xs" data-tt-week-today>${ICONS.refresh}回到本周</button>` : ""}
           </div>
           <div class="tlt-weeks" role="group" aria-label="切换教学周">${dots.join("")}</div>
-          ${rawBanner}
         </div>
         <div class="tlt-mobile-hint">${ICONS.info}左右滑动查看整周 · 点击课程块进入「课程资料」</div>
         ${renderTimetableBoard(week, dates)}
@@ -5017,11 +5009,9 @@
         const end = clamp(Number(pick(slot, "endPeriod", "end_period")) || start, start, 14);
         const room = String(pick(slot, "room") || "").trim();
         const teacher = String(pick(course, "teacher") || "").trim();
-        const yjsy = courseYjsy(course);
-        const diff = state.timetable.showRaw && yjsy.changed;
         const color = String(pick(course, "color") || "#1749A0");
         blockCount += 1;
-        blocks += `<button type="button" class="tlt-block ${diff ? "is-raw" : ""}" style="grid-column:${day + 1};grid-row:${start + 1} / span ${end - start + 1};--course-color:${esc(color)}" data-open-course="${esc(course.id)}" title="${esc(`${course.name} · ${teacher} · ${WEEKDAY_LABELS[day]} ${start}-${end} 节 · ${room} · ${slotWeeksText(slot)}`)}">
+        blocks += `<button type="button" class="tlt-block" style="grid-column:${day + 1};grid-row:${start + 1} / span ${end - start + 1};--course-color:${esc(color)}" data-open-course="${esc(course.id)}" title="${esc(`${course.name} · ${teacher} · ${WEEKDAY_LABELS[day]} ${start}-${end} 节 · ${room} · ${slotWeeksText(slot)}`)}">
           <span class="tlt-block-name">${esc(course.name)}</span>
           <span class="tlt-block-meta">${esc([teacher, room].filter(Boolean).join(" · ") || "地点待定")}</span>
           <span class="tlt-block-weeks">${esc(slotWeeksText(slot))}</span>
@@ -5034,7 +5024,7 @@
       : `<div class="tlt-empty">
           <span class="tlt-empty-icon">${ICONS.calendar}</span>
           <strong>本周没有固定课程</strong>
-          <span>${state.timetable.showRaw ? "教务原始排课在该周没有固定课程。" : "本周为机动周，学院通知类安排见页面底部。"}</span>
+          <span>本周为机动周，学院通知类安排见页面底部。</span>
         </div>`;
 
     return `<div class="tlt-scroll">
@@ -5161,7 +5151,10 @@
     }, 240);
 
     try {
-      const data = await api("/api/timetable/import", { method: "POST", body });
+      const data = await api("/api/timetable/import", {
+        method: "POST",
+        body: { ...body, preview: true }
+      });
       clearTimetableProgressTimer();
       if (data && data.ok === false && data.status === "challenge_required") {
         state.timetable.importing = false;
@@ -5178,9 +5171,25 @@
       if (!data || data.ok !== true) {
         throw new Error((data && (data.error || data.message)) || "课表导入失败");
       }
+      if (!data.preview || !data.confirmationToken) {
+        throw new Error("服务端没有返回导入确认稿，请重新导入。");
+      }
+      state.timetable.importing = false;
       state.timetable.progress.pct = 100;
-      paintTimetableProgress();
-      await finishTimetableImport(data);
+      state.timetable.preview = data;
+      state.timetable.confirming = false;
+      state.timetable.confirmSelections = new Set(
+        asArray(data.courses)
+          .filter((course) => pick(course, "calibration") && pick(pick(course, "calibration"), "changed"))
+          .map((course) => String(course.id))
+      );
+      state.timetable.error = "";
+      if (source === "reimport") {
+        renderReimportModal();
+      } else {
+        renderAll({ keepScroll: true });
+      }
+      toast("课表已拉取，请在确认页核对后固定", "success");
     } catch (err) {
       clearTimetableProgressTimer();
       state.timetable.importing = false;
@@ -5196,7 +5205,9 @@
     state.timetable.importing = false;
     state.timetable.importSource = "";
     state.timetable.error = "";
-    state.timetable.showRaw = false;
+    state.timetable.preview = null;
+    state.timetable.confirmSelections = new Set();
+    state.timetable.confirming = false;
     state.timetable.mode = data.mode === "fast" ? "fast" : "advanced";
     state.timetable.week = null;
     state.timetable.progress.pct = 100;
@@ -5221,6 +5232,119 @@
       "success"
     );
     if (data.warning) toast(data.warning, "warn");
+  };
+
+  const renderTimetableConfirm = (compact = false) => {
+    const preview = state.timetable.preview;
+    if (!preview) return "";
+    const courses = asArray(preview.courses);
+    const changed = courses.filter((course) => pick(course, "calibration") && pick(pick(course, "calibration"), "changed"));
+    const selectedCount = changed.filter((course) => state.timetable.confirmSelections.has(String(course.id))).length;
+    const summary = preview.summary || {};
+    const warning = preview.warning || "";
+    const mode = preview.mode === "advanced" ? "高级模式" : "快速模式";
+    const courseRows = changed
+      .map((course) => {
+        const id = String(course.id);
+        const checked = state.timetable.confirmSelections.has(id);
+        const calibration = pick(course, "calibration") || {};
+        const warnings = asArray(pick(calibration, "warnings"));
+        return `<label class="tlt-confirm-course ${checked ? "is-selected" : ""}">
+          <input type="checkbox" data-tt-confirm-course="${esc(id)}" ${checked ? "checked" : ""} ${state.timetable.confirming ? "disabled" : ""} />
+          <span class="tlt-confirm-course-main">
+            <span class="tlt-confirm-course-head">
+              <b>${esc(course.name || id)}</b>
+              <em>${checked ? "采用校准后排课" : "保留教务原始排课"}</em>
+            </span>
+            <span class="tlt-confirm-diff">
+              <span class="tlt-confirm-diff-col"><small>教务原始</small>${formatReconcileSlots(course.rawSchedule)}</span>
+              <span class="tlt-confirm-diff-col is-after"><small>校准后</small>${formatReconcileSlots(course.calibratedSchedule)}</span>
+            </span>
+            ${pick(calibration, "reason") ? `<span class="tlt-confirm-reason">${esc(pick(calibration, "reason"))}</span>` : ""}
+            ${pick(calibration, "evidence") ? `<span class="tlt-confirm-evidence">依据：${esc(pick(calibration, "evidence"))}</span>` : ""}
+            ${warnings.length ? `<span class="tlt-confirm-warning">${ICONS.alert} ${warnings.map((item) => esc(item)).join("；")}</span>` : ""}
+          </span>
+        </label>`;
+      })
+      .join("");
+    const unchanged = courses
+      .filter((course) => !(pick(course, "calibration") && pick(pick(course, "calibration"), "changed")))
+      .map((course) => `<span class="tlt-confirm-plain-course">${esc(course.name || course.id)}</span>`)
+      .join("");
+    return `<div class="tlt-confirm ${compact ? "is-compact" : ""}">
+      <div class="tlt-confirm-head">
+        <span class="tlt-kicker">第 3 步 · 导入结果确认</span>
+        <h2>确认并固定课表</h2>
+        <p>${compact ? "核对校准差异后再固定；确认前不会写入主课表。" : "课表尚未写入；核对（必要时勾选采用校准）后，点击下方按钮才会固定到「我的课表」。"}</p>
+      </div>
+      <div class="tlt-confirm-summary">
+        <span><b>${Number(summary.totalCourses) || courses.length}</b> 门课程</span>
+        <span><b>${selectedCount}</b> 门采用校准</span>
+        <span><b>${Number(summary.unscheduledCourses) || 0}</b> 门待通知/未排课</span>
+        <span class="tlt-confirm-mode">${mode}</span>
+      </div>
+      ${warning ? `<div class="tlt-error">${ICONS.alert}<span>${esc(warning)}</span></div>` : ""}
+      ${
+        changed.length
+          ? `<div class="tlt-confirm-list">${courseRows}</div>`
+          : `<div class="tlt-confirm-empty">${ICONS.check} 本次没有需要校准的排课差异，确认后直接固定教务原始课表。</div>`
+      }
+      ${
+        unchanged
+          ? `<div class="tlt-confirm-unchanged"><span>无需校准：</span>${unchanged}</div>`
+          : ""
+      }
+      <div class="tlt-confirm-actions">
+        <button type="button" class="btn btn-secondary" data-tt-confirm-back ${state.timetable.confirming ? "disabled" : ""}>返回修改</button>
+        <button type="button" class="btn btn-primary" data-tt-confirm-apply ${state.timetable.confirming ? "disabled" : ""}>
+          ${state.timetable.confirming ? '<span class="spinner"></span> 正在固定…' : `${ICONS.check} 确认并固定课表`}
+        </button>
+      </div>
+      ${state.timetable.error ? `<div class="tlt-error">${ICONS.alert}<span>${esc(state.timetable.error)}</span></div>` : ""}
+    </div>`;
+  };
+
+  const discardTimetablePreview = () => {
+    state.timetable.preview = null;
+    state.timetable.confirmSelections = new Set();
+    state.timetable.confirming = false;
+    state.timetable.error = "";
+    if (state.timetable.importSource === "reimport") renderReimportModal();
+    else renderAll({ keepScroll: true });
+  };
+
+  const confirmTimetableImport = async () => {
+    const preview = state.timetable.preview;
+    if (!preview || state.timetable.confirming) return;
+    state.timetable.confirming = true;
+    state.timetable.error = "";
+    const selections = {};
+    for (const course of asArray(preview.courses)) {
+      if (pick(course, "calibration") && pick(pick(course, "calibration"), "changed")) {
+        selections[course.id] = state.timetable.confirmSelections.has(String(course.id));
+      }
+    }
+    if (state.timetable.importSource === "reimport") renderReimportModal();
+    else renderAll({ keepScroll: true });
+    try {
+      const data = await api("/api/timetable/import/confirm", {
+        method: "POST",
+        body: {
+          confirmationToken: preview.confirmationToken,
+          selections
+        }
+      });
+      if (!data || data.ok !== true) {
+        throw new Error((data && (data.error || data.message)) || "课表确认失败");
+      }
+      await finishTimetableImport(data);
+    } catch (err) {
+      state.timetable.confirming = false;
+      state.timetable.error = err.message || "课表确认失败";
+      if (state.timetable.importSource === "reimport") renderReimportModal();
+      else renderAll({ keepScroll: true });
+      toast(state.timetable.error, "error");
+    }
   };
 
   const submitTimetableImport = async () => {
@@ -5257,6 +5381,12 @@
     const selected =
       state.timetable.reimportMode === "advanced" && available ? "advanced" : "fast";
     const saved = Boolean(state.vault && state.vault.configured);
+    if (state.timetable.preview && state.timetable.importSource === "reimport") {
+      openModal(`<div class="modal-card tlt-modal tlt-confirm-modal">
+        <div class="modal-body">${renderTimetableConfirm(true)}</div>
+      </div>`);
+      return;
+    }
     if (state.timetable.importing && state.timetable.importSource === "reimport") {
       openModal(`<div class="modal-card tlt-modal">
         <div class="modal-header">
@@ -5303,7 +5433,7 @@
           <button type="button" class="tlt-mode ${selected === "advanced" ? "is-selected" : ""}" data-tt-reimport-mode="advanced" aria-pressed="${selected === "advanced"}" ${available ? "" : "disabled"}>
             <span class="tlt-mode-head"><span class="tlt-radio"></span><b>高级模式</b><span class="badge ${available ? "badge-emerald" : "badge-neutral"}">${available ? "内置 AI" : "模型未配置"}</span></span>
             <span class="tlt-mode-desc">在结构化结果上校准顺延、双周与教室变更，无需 API Key。</span>
-            <span class="tlt-mode-foot">${ICONS.check}${available ? "保留原始依据，可随时对比" : "可在设置中配置自定义模型"}</span>
+            <span class="tlt-mode-foot">${ICONS.check}${available ? "校准差异在导入确认页核对" : "可在设置中配置自定义模型"}</span>
           </button>
         </div>
         ${state.timetable.error ? `<div class="tlt-error">${ICONS.alert}<span>${esc(state.timetable.error)}</span></div>` : ""}
@@ -5348,53 +5478,6 @@
       },
       { source: "reimport" }
     );
-  };
-
-  const openTimetableCompareModal = () => {
-    const changed = state.courses.filter((course) => {
-      const yjsy = courseYjsy(course);
-      return Boolean(yjsy.changed);
-    });
-    const cards = changed
-      .map((course) => {
-        const yjsy = courseYjsy(course);
-        const raw = asArray(yjsy.rawSchedule).length ? yjsy.rawSchedule : courseRawSchedule(course);
-        return `<article class="tlt-diff-card">
-          <div class="tlt-diff-head"><span class="tlt-dot-color" style="background:${esc(course.color || "#1749A0")}"></span>${esc(course.name)}<small>${esc(course.teacher || "")}</small></div>
-          <div class="tlt-diff-rows">
-            <div><span class="tlt-diff-label">教务原始</span><p>${esc(scheduleSummary(raw))}</p></div>
-            <div class="tlt-diff-arrow">${ICONS.arrowRight}</div>
-            <div class="is-to"><span class="tlt-diff-label">AI 校准后</span><p>${esc(scheduleSummary(courseSchedule(course)))}</p></div>
-          </div>
-          ${yjsy.reason ? `<div class="tlt-diff-reason">${ICONS.alert}<span>${esc(yjsy.reason)}</span></div>` : ""}
-          ${asArray(yjsy.warnings).length ? `<div class="tlt-diff-warning">${esc(asArray(yjsy.warnings).join("；"))}</div>` : ""}
-        </article>`;
-      })
-      .join("");
-    openModal(`<div class="modal-card tlt-modal tlt-modal-wide">
-      <div class="modal-header">
-        <div>
-          <h2 class="modal-title">原始排课 vs AI 校准</h2>
-          <p class="modal-subtitle">${changed.length ? `${changed.length} 门课程因教务 bz 备注调整；校准只改时间或教室，不改课程本身。` : "当前课表没有检测到 bz 备注带来的调整。"}</p>
-        </div>
-        <button type="button" class="icon-btn" data-close-modal aria-label="关闭">✕</button>
-      </div>
-      <div class="modal-body">
-        ${
-          changed.length
-            ? `<div class="tlt-diff-summary">${ICONS.check}每处调整都保留了官方备注依据。</div><div class="tlt-diff-list">${cards}</div>`
-            : `<div class="tlt-empty-text">${timetableMode() === "fast" ? "快速模式不解析 bz 备注，因此没有校准差异；可在「重新导入」中切换高级模式。" : "教务备注没有给出需要调整的结构化排课。"}</div>`
-        }
-      </div>
-      <div class="modal-footer">
-        ${
-          state.timetable.showRaw
-            ? `<button type="button" class="btn btn-secondary" data-tt-show-cal>切回校准后课表</button>`
-            : `<button type="button" class="btn btn-secondary" data-tt-show-raw>在课表中查看原始排课</button>`
-        }
-        <button type="button" class="btn btn-primary" data-close-modal>关闭</button>
-      </div>
-    </div>`);
   };
 
   const openTimetableNoticeModal = (courseId) => {
@@ -5726,7 +5809,6 @@
       state.activeCourseId = "";
       state.activeLessonId = "";
       state.lessonData = null;
-      state.timetable.showRaw = false;
       state.timetable.week = null;
       state.timetable.importing = false;
       state.timetable.error = "";
@@ -5976,7 +6058,7 @@
     if (typeof state.zhiyun.syncTimer.unref === "function") state.zhiyun.syncTimer.unref();
   };
 
-  const discoverZhiyun = async (courseId) => {
+  const discoverZhiyun = async (courseId, { allowAuto = false } = {}) => {
     if (!courseId || state.zhiyun.busy) return;
     state.zhiyun.busy = true;
     openModal(`<div class="modal-card zy-modal"><div class="modal-body"><div class="empty-state" style="padding:48px 10px"><span class="spinner spinner-lg"></span><strong>正在读取智云课堂…</strong><span>会按课程名、教师、学期与上课时间匹配，不会改动课表。</span></div></div></div>`, { noFocus: true });
@@ -5989,6 +6071,29 @@
         closeAllModals();
         toast("没有找到匹配的智云课堂，请确认课程名/教师或稍后重试。", "warn");
         return;
+      }
+      if (allowAuto && data.autoBindable && data.recommendedId) {
+        const candidate = asArray(data.candidates).find(
+          (item) => String(item.zhiyunCourseId) === String(data.recommendedId)
+        );
+        if (candidate) {
+          await api("/api/zhiyun/bind", {
+            method: "POST",
+            body: {
+              courseId,
+              zhiyunCourseId: candidate.zhiyunCourseId,
+              title: candidate.title,
+              teacher: candidate.teacher,
+              confidence: candidate.score
+            }
+          });
+          closeAllModals();
+          await loadZhiyunOverview();
+          if (state.details.has(courseId)) await loadCourseDetail(courseId, { force: true });
+          renderAll({ keepScroll: true });
+          toast(`已自动匹配智云课堂：${candidate.teacher || "教师未记录"}`, "success");
+          return;
+        }
       }
       openZhiyunCandidates(courseId, data);
     } catch (err) {
@@ -6574,8 +6679,12 @@
         renderAll({ keepScroll: true });
         return;
       }
-      if (closest("[data-tt-compare]")) {
-        openTimetableCompareModal();
+      if (closest("[data-tt-confirm-back]")) {
+        discardTimetablePreview();
+        return;
+      }
+      if (closest("[data-tt-confirm-apply]")) {
+        await confirmTimetableImport();
         return;
       }
       if (closest("[data-tt-export]")) {
@@ -6601,20 +6710,6 @@
       }
       if (closest("[data-tt-reimport-start]")) {
         await startReimport();
-        return;
-      }
-      if (closest("[data-tt-show-raw]")) {
-        state.timetable.showRaw = true;
-        closeModal(false);
-        renderAll({ keepScroll: true });
-        toast("已切换到教务原始排课视图", "info");
-        return;
-      }
-      if (closest("[data-tt-show-cal]")) {
-        state.timetable.showRaw = false;
-        closeModal(false);
-        renderAll({ keepScroll: true });
-        toast("已切回 AI 校准后课表", "success");
         return;
       }
       const noticeBtn = closest("[data-tt-notice]");
@@ -6903,10 +6998,6 @@
         return;
       }
 
-      if (closest("[data-reconcile-schedule]")) {
-        await openScheduleReconcile();
-        return;
-      }
 
       if (closest("[data-reconcile-apply]")) {
         await applyScheduleReconcile();
@@ -7502,7 +7593,9 @@
 
       const zyConfirmBtn = closest("[data-zy-confirm], [data-zy-change]");
       if (zyConfirmBtn) {
-        await discoverZhiyun(zyConfirmBtn.dataset.zyConfirm || zyConfirmBtn.dataset.zyChange);
+        await discoverZhiyun(zyConfirmBtn.dataset.zyConfirm || zyConfirmBtn.dataset.zyChange, {
+          allowAuto: Boolean(zyConfirmBtn.dataset.zyConfirm)
+        });
         return;
       }
 
@@ -7618,6 +7711,14 @@
       }
       if (target.matches("[data-toggle-parser]")) {
         await toggleParser(target.dataset.toggleParser, target.checked);
+        return;
+      }
+      if (target.matches("[data-tt-confirm-course]")) {
+        const id = String(target.dataset.ttConfirmCourse || "");
+        if (target.checked) state.timetable.confirmSelections.add(id);
+        else state.timetable.confirmSelections.delete(id);
+        if (state.timetable.importSource === "reimport") renderReimportModal();
+        else renderAll({ keepScroll: true });
         return;
       }
       if (target.id === "studio-lesson-select") {

@@ -577,22 +577,35 @@ export function createAppApi({
     sendJson(res, 200, { ok: true, timetable: timetableImporter.getConfig() });
   });
 
+  function afterTimetableStored(result) {
+    if (!result || !result.ok || !result.stored) return;
+    knowledgeIndex.rebuild();
+    const importedFromResult = Array.isArray(result.courses)
+      ? [...new Set(result.courses.map((course) => text(course.dbId)).filter(Boolean))]
+      : [];
+    const imported = importedFromResult.length
+      ? importedFromResult
+      : db
+          .prepare("SELECT id FROM courses WHERE is_demo = 0 AND source_ids LIKE '%yjsy%'")
+          .all()
+          .map((row) => row.id);
+    zhiyunAutoSync.onCoursesImported(imported);
+  }
+
   route('POST', /^\/api\/timetable\/import$/, async ({ req, res }) => {
     const body = await readJson(req);
     const result = await timetableImporter.importTimetable(body);
-    if (result && result.ok && result.stored) {
-      knowledgeIndex.rebuild();
-      const importedFromResult = Array.isArray(result.courses)
-        ? [...new Set(result.courses.map((course) => text(course.dbId)).filter(Boolean))]
-        : [];
-      const imported = importedFromResult.length
-        ? importedFromResult
-        : db
-            .prepare("SELECT id FROM courses WHERE is_demo = 0 AND source_ids LIKE '%yjsy%'")
-            .all()
-            .map((row) => row.id);
-      zhiyunAutoSync.onCoursesImported(imported);
-    }
+    afterTimetableStored(result);
+    sendJson(res, 200, result);
+  });
+
+  route('POST', /^\/api\/timetable\/import\/confirm$/, async ({ req, res }) => {
+    const body = await readJson(req);
+    const result = timetableImporter.confirmTimetable(
+      body.confirmationToken || body.token,
+      body.selections && typeof body.selections === 'object' ? body.selections : {}
+    );
+    afterTimetableStored(result);
     sendJson(res, 200, result);
   });
 

@@ -372,4 +372,63 @@ describe('主项目一键导入 API（fast / advanced）', () => {
       await app.close();
     }
   });
+
+  it('预览只返回候选，确认后才落库；确认页可取消单门校准', async () => {
+    const app = await startApp();
+    try {
+      const preview = await app.request('/api/timetable/import', {
+        method: 'POST',
+        body: {
+          username: '22500001',
+          password: 'demo-password',
+          mode: 'advanced',
+          academicYear: 2026,
+          preview: true
+        }
+      });
+      assert.equal(preview.status, 200);
+      assert.equal(preview.json.ok, true);
+      assert.equal(preview.json.preview, true);
+      assert.equal(preview.json.stored, false);
+      assert.ok(preview.json.confirmationToken);
+      assert.equal(preview.json.summary.calibratedCourses, 1);
+      assert.equal(app.llmCalls.length, 1);
+
+      const before = await app.request('/api/courses');
+      assert.equal(before.json.courses.length, 0);
+      const bootBefore = await app.request('/api/bootstrap');
+      assert.equal(bootBefore.json.timetable.imported, false);
+
+      const confirmed = await app.request('/api/timetable/import/confirm', {
+        method: 'POST',
+        body: {
+          confirmationToken: preview.json.confirmationToken,
+          selections: { KCBJ_MOD: false }
+        }
+      });
+      assert.equal(confirmed.status, 200);
+      assert.equal(confirmed.json.ok, true);
+      assert.equal(confirmed.json.stored, true);
+      assert.equal(confirmed.json.summary.calibratedCourses, 0);
+
+      const after = await app.request('/api/courses');
+      assert.equal(after.json.courses.length, 2);
+      const mod = after.json.courses.find((course) => course.name === '理论与实践专题');
+      assert.equal(mod.schedule.length, 2, '取消勾选后保留教务原始两段排课');
+      assert.equal(mod.rules.yjsy.changed, false, '取消勾选后最终课表不采用校准');
+      assert.equal(mod.rules.yjsy.calibratedSchedule.length, 1);
+      const bootAfter = await app.request('/api/bootstrap');
+      assert.equal(bootAfter.json.timetable.imported, true);
+      assert.equal(bootAfter.json.timetable.mode, 'advanced');
+      assert.equal(bootAfter.json.settings.timetableImport.summary.calibratedCourses, 0);
+
+      const reused = await app.request('/api/timetable/import/confirm', {
+        method: 'POST',
+        body: { confirmationToken: preview.json.confirmationToken, selections: {} }
+      });
+      assert.equal(reused.status, 409);
+    } finally {
+      await app.close();
+    }
+  });
 });
