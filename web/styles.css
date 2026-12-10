@@ -5491,3 +5491,71 @@ button {
 
 .tlt-settings-section,
 .tlt-advanced-settings { flex: 0 0 auto; }
+
+/* Pure PPT × ASR workspace */
+.studio-simple-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 10px 2px 12px;
+  color: var(--ink-muted);
+  font-size: 12px;
+}
+.studio-simple-meta span {
+  padding: 3px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: var(--bg-surface);
+}
+.media-frame-empty {
+  min-height: 120px;
+  display: grid;
+  place-items: center;
+  color: var(--ink-muted);
+  font-size: 12px;
+  background: var(--bg-subtle);
+  border-radius: 10px;
+  border: 1px dashed var(--border-subtle);
+}
+.studio-asr-only {
+  padding: 16px 18px;
+}
+.studio-asr-only-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+  color: var(--ink-muted);
+  font-size: 12px;
+}
+.studio-transcript-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--ink-secondary);
+}
+.studio-transcript-list > div {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+}
+.course-section-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 18px 2px 10px;
+}
+.course-section-heading h2 {
+  margin: 0;
+  font-size: 16px;
+  color: var(--ink-primary);
+}
+.course-section-heading span {
+  color: var(--ink-muted);
+  font-size: 12px;
+}

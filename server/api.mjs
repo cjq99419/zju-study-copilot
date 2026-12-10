@@ -676,6 +676,7 @@ export function createAppApi({
     const found = knowledgeIndex.search({
       query,
       courseIds: [course.id],
+      docTypes: ['slide', 'asr'],
       limit: Math.min(Math.max(Number(url.searchParams.get('limit')) || 20, 1), 50)
     });
     const results = found.results.filter(
@@ -1735,6 +1736,12 @@ export function createAppApi({
   }
 
   zhiyunAutoSync.start();
+  // 服务器重启后也要能从现有课件/ASR 直接检索，而不是等下一次同步。
+  try {
+    knowledgeIndex.rebuild();
+  } catch {
+    /* 索引失败不应阻止 API 启动，后续保存/同步会重试 */
+  }
 
   return {
     handle,

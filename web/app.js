@@ -145,7 +145,7 @@
     editingModelId: "",
     modelDraft: null,
     modelDraftTest: null,
-    upload: { courseId: "", lessonId: "", autoAlign: true, files: [], busy: false },
+    upload: { courseId: "", lessonId: "", files: [], busy: false },
 
     onboarding: {
       open: false,
@@ -1683,7 +1683,7 @@
                         ? list
                             .map((event) =>
                               event.kind === "lesson"
-                                ? `<button type="button" class="schedule-block" data-open-studio="${esc(event.courseId)}|${esc(event.lessonId)}" title="打开该课次的对齐笔记">
+                                ? `<button type="button" class="schedule-block" data-open-studio="${esc(event.courseId)}|${esc(event.lessonId)}" title="打开该课次">
                                     <span class="schedule-block-title">${esc(event.title)}</span>
                                     ${event.room ? `<span class="schedule-block-meta">${esc(event.room)}</span>` : ""}
                                     ${event.time ? `<span class="schedule-block-time">${esc(event.time)}</span>` : ""}
@@ -1962,7 +1962,7 @@
             : `<button type="button" class="btn btn-secondary btn-sm" data-zy-confirm="${esc(course.id)}">确认课堂</button>`
         }
         <button type="button" class="btn btn-primary btn-sm" data-zy-collect="${esc(course.id)}" ${running ? "disabled" : ""}>
-          ${running ? '<span class="spinner"></span> 正在采集…' : `${ICONS.sparkles} ${binding ? "采集 / 更新资料" : "采集资料"}`}
+          ${running ? '<span class="spinner"></span> 正在采集…' : `${ICONS.refresh} ${binding ? "采集 / 更新资料" : "采集资料"}`}
         </button>
         <button type="button" class="btn btn-ghost btn-sm" data-zy-export-md="${esc(course.id)}">${ICONS.download} Markdown</button>
         <button type="button" class="btn btn-ghost btn-sm" data-zy-export-obsidian="${esc(course.id)}">${ICONS.download} Obsidian</button>
@@ -2051,11 +2051,7 @@
       <div class="page-header">
         <div>
           <h1 class="page-title">课程资料</h1>
-          <p class="page-subtitle">按课程查看讲次、PPT × ASR 对齐笔记、智云回放与本地补充资料</p>
-        </div>
-        <div class="toolbar-group">
-          <button type="button" class="btn btn-secondary btn-sm" data-open-upload>${ICONS.upload} 上传本地课件 / ASR</button>
-          <button type="button" class="btn btn-primary btn-sm" data-add-course>+ 新建课程</button>
+          <p class="page-subtitle">按课程查看智云讲次、逐页 PPT 图片与带时间戳的原始 ASR 转写</p>
         </div>
       </div>
 
@@ -2083,36 +2079,18 @@
                 <strong>${state.courses.length ? "没有匹配的课程" : "还没有课程"}</strong>
                 <span>${state.courses.length ? "换一个关键词或学期试试。" : "连接浙大账号同步课表，或新建一门课程 / 加载虚构示例。"}</span>
                 <div class="toolbar-group" style="justify-content:center">
-                  <button type="button" class="btn btn-primary btn-sm" data-add-course>+ 新建课程</button>
-                  <button type="button" class="btn btn-secondary btn-sm" data-demo-seed>加载虚构示例体验</button>
+                  <button type="button" class="btn btn-primary btn-sm" data-nav="timetable">前往我的课表导入</button>
                 </div>
               </div>`
             : list
                 .map((course) => {
                   const detail = state.details.get(course.id);
                   const lessons = asArray(detail && detail.lessons);
-                  const todo = state.assignments.filter(
-                    (assignment) => pick(assignment, "courseId", "course_id") === course.id && !pick(assignment, "completed", "done")
-                  ).length;
-                  const materials = asArray(detail && detail.materials);
-    const syncedMediaLessons = lessons
-      .filter(
-        (lesson) =>
-          asArray(pick(lesson, "slides")).length > 0 ||
-          asArray(pick(lesson, "asr")).length > 0 ||
-          pick(lesson, "pptStatus", "ppt_status") === "ready" ||
-          pick(lesson, "asrStatus", "asr_status") === "ready"
-      )
-      .slice()
-      .sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
-    const totalMaterialCount = materials.length + syncedMediaLessons.length;
-                  const syncedMedia = lessons.filter(
-                    (lesson) =>
-                      asArray(pick(lesson, "slides")).length > 0 ||
-                      asArray(pick(lesson, "asr")).length > 0 ||
-                      pick(lesson, "pptStatus", "ppt_status") === "ready"
-                  );
+                  const slideTotal = lessons.reduce((sum, lesson) => sum + asArray(pick(lesson, "slides")).length, 0);
+                  const asrTotal = lessons.reduce((sum, lesson) => sum + asArray(pick(lesson, "asr")).length, 0);
                   const latest = defaultLessonFor(detail) || lessons.find((lesson) => lesson.date) || null;
+                  const binding = zhiyunBindingFor(course.id);
+                  const lastAt = pick(course, "lastSyncedAt", "last_synced_at") || (binding && binding.lastCollectedAt) || "";
                   return `
                   <article class="card card-interactive course-card" data-open-course="${esc(course.id)}">
                     <div class="course-card-accent" style="background:${esc(course.color || "#1D5BBF")}"></div>
@@ -2153,20 +2131,20 @@
                         <div class="course-metric-label">课次</div>
                       </div>
                       <div class="course-metric">
-                        <div class="course-metric-num" style="color:${todo > 0 ? "var(--rose)" : "var(--emerald)"}">${todo}</div>
-                        <div class="course-metric-label">待交作业</div>
+                        <div class="course-metric-num">${slideTotal}</div>
+                        <div class="course-metric-label">PPT 页</div>
                       </div>
                       <div class="course-metric">
-                        <div class="course-metric-num">${materials.length + syncedMedia.length}</div>
-                        <div class="course-metric-label">资料 / 课件</div>
+                        <div class="course-metric-num">${asrTotal}</div>
+                        <div class="course-metric-label">ASR 段</div>
                       </div>
                     </div>
 
                     <div class="course-card-foot">
-                      <span>${pick(course, "lastSyncedAt", "last_synced_at") ? `同步：${esc(relativeTime(pick(course, "lastSyncedAt", "last_synced_at")))}` : "尚未同步"}</span>
+                      <span>${lastAt ? `${binding ? "采集" : "同步"}：${esc(relativeTime(lastAt))}` : "尚未采集"}</span>
                       ${
                         latest
-                          ? `<button type="button" class="btn btn-soft btn-xs" data-open-studio="${esc(course.id)}|${esc(latest.id)}">直达最新笔记 ${ICONS.arrowRight}</button>`
+                          ? `<button type="button" class="btn btn-soft btn-xs" data-open-studio="${esc(course.id)}|${esc(latest.id)}">打开最新讲次 ${ICONS.arrowRight}</button>`
                           : `<span class="badge badge-neutral">暂无课次</span>`
                       }
                     </div>
@@ -2223,229 +2201,48 @@
       .map((entry) => ({ ...entry, body: asText(rules[entry.key]) }))
       .filter((entry) => entry.body);
 
-    let tabBody = "";
-    if (state.courseTab === "lessons") {
-      tabBody = lessons.length
-        ? `<div class="lesson-list-grid">
-            ${lessons
-              .slice()
-              .sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")))
-              .map((lesson) => {
-                const notes = pick(lesson, "notes") || {};
-                const status = pick(lesson, "noteStatus", "note_status") || "none";
-                const summary = pick(lesson, "summary") || asText(pick(notes, "summary"));
-                const evidence = pick(notes, "evidence") || {};
-                const evidenceSummary = pick(evidence, "requirements") && asArray(pick(evidence, "requirements")).length
-                  ? `证据已提取：${asArray(pick(evidence, "requirements")).length} 条要求线索 · ${asArray(pick(evidence, "keyPages")).length} 个重点候选页`
-                  : "";
-                const slideCount = asArray(pick(lesson, "slides")).length;
-                const asrCount = asArray(pick(lesson, "asr")).length;
-                const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
-                const futureLesson = Boolean(lesson.date && /^\d{4}-\d{2}-\d{2}$/.test(lesson.date) && lesson.date > today);
-                const evidenceReady = pick(lesson, "evidenceStatus", "evidence_status") === "ready";
-                const availability = futureLesson
-                  ? '<span class="badge badge-neutral">待发布</span>'
-                  : !slideCount && !asrCount
-                    ? '<span class="badge badge-amber">无课件 / 转写</span>'
-                    : !slideCount
-                      ? '<span class="badge badge-amber">仅转写</span>'
-                      : !asrCount
-                        ? '<span class="badge badge-amber">仅课件</span>'
-                        : evidenceReady
-                          ? '<span class="badge badge-emerald">证据已提取</span>'
-                          : status === "ready"
-                            ? '<span class="badge badge-emerald">已对齐</span>'
-                            : status === "failed"
-                              ? '<span class="badge badge-rose">生成失败</span>'
-                              : '<span class="badge badge-neutral">待提取</span>';
-                return `
-                <article class="card card-interactive lesson-card" data-open-studio="${esc(course.id)}|${esc(lesson.id)}">
-                  <div class="lesson-card-top">
-                    <span class="badge badge-blue">第 ${esc(pick(lesson, "indexNum", "index_num") || "")} 讲</span>
-                    <span style="font-size:12px;color:var(--ink-muted)">${esc(fmtDate(lesson.date))}</span>
-                    ${availability}
-                  </div>
-                  <h3 class="lesson-card-title">${esc(formatLessonTitle(lesson) || "未命名课次")}</h3>
-                  <p class="lesson-card-summary">${esc(
-                    summary
-                      ? summary.length > 110 ? `${summary.slice(0, 110)}…` : summary
-                      : evidenceSummary || "尚未提取证据，可进入工作台查看 PPT 与原话。"
-                  )}</p>
-                  <div class="feed-pipeline">
-                    <span class="badge badge-neutral">${asArray(pick(lesson, "slides")).length} 页 PPT</span>
-                    <span class="badge badge-neutral">${asArray(pick(lesson, "asr")).length} 段 ASR</span>
-                    ${pick(lesson, "location") ? `<span class="badge badge-neutral">${esc(pick(lesson, "location"))}</span>` : ""}
-                  </div>
-                  <div class="feed-footer">
-                    <span>打开 PPT × ASR 双栏对齐工作台</span>
-                    <span>${ICONS.arrowRight}</span>
-                  </div>
-                </article>`;
-              })
-              .join("")}
-          </div>`
-        : `<div class="card empty-state">
-            <span class="empty-icon">${ICONS.calendar}</span>
-            <strong>该课程还没有课次</strong>
-            <span>先确认智云课堂并采集资料，或上传本地课件与 ASR 转写。</span>
-            <div class="toolbar-group" style="justify-content:center">
-              <button type="button" class="btn btn-primary btn-sm" data-zy-collect="${esc(course.id)}">${ICONS.sparkles} 采集智云资料</button>
-              <button type="button" class="btn btn-secondary btn-sm" data-open-upload data-course="${esc(course.id)}">${ICONS.upload} 上传本地课件 / ASR</button>
-            </div>
-          </div>`;
-    } else if (state.courseTab === "assignments") {
-      tabBody = courseAssignments.length
-        ? `<div class="card" style="padding:18px 20px">
-            <div class="hw-list">${courseAssignments
-              .slice()
-              .sort((a, b) => {
-                const da = deadlineOf(a);
-                const db = deadlineOf(b);
-                return (da.date ? da.date.getTime() : Infinity) - (db.date ? db.date.getTime() : Infinity);
-              })
-              .map(renderHwItem)
-              .join("")}</div>
-          </div>`
-        : `<div class="card empty-state">
-            <span class="empty-icon">${ICONS.check}</span>
-            <strong>本课程暂无作业记录</strong>
-            <span>学在浙大的正式作业与课堂口头作业会在同步后汇总到这里。</span>
-            <button type="button" class="btn btn-secondary btn-sm" data-add-hw data-course="${esc(course.id)}">+ 手动添加作业</button>
-          </div>`;
-    } else if (state.courseTab === "materials") {
-      const filesBlock = materials.length
-        ? `<div class="card" style="overflow:hidden">
-            <div style="overflow-x:auto">
-              <table class="materials-table">
-                <thead>
-                  <tr>
-                    <th>文件名</th>
-                    <th>类型</th>
-                    <th>大小</th>
-                    <th>来源</th>
-                    <th>添加时间</th>
-                    <th style="text-align:right">操作</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  ${materials
-                    .map((material) => {
-                      const lesson = lessons.find((item) => item.id === pick(material, "lessonId", "lesson_id"));
-                      return `
-                      <tr>
-                        <td style="font-weight:600;color:var(--ink-primary)">${esc(pick(material, "name") || "未命名文件")}${
-                          lesson ? `<div style="font-size:11.5px;color:var(--ink-muted)">${esc(formatLessonTitle(lesson) || "")}</div>` : ""
-                        }</td>
-                        <td><span class="badge badge-neutral mono">${esc(String(pick(material, "mimeType", "mime_type") || "file").split("/").pop())}</span></td>
-                        <td class="mono" style="font-size:12px;color:var(--ink-secondary)">${esc(fmtBytes(pick(material, "size")))}</td>
-                        <td><span class="badge ${pick(material, "source") === "zhiyun" ? "badge-blue" : pick(material, "source") === "courses" ? "badge-emerald" : "badge-violet"}">${esc(
-                          { zhiyun: "智云课堂", courses: "学在浙大", local: "本地导入" }[pick(material, "source")] || "本地导入"
-                        )}</span></td>
-                        <td class="mono" style="font-size:12px;color:var(--ink-muted)">${esc(fmtDate(pick(material, "createdAt", "created_at")))}</td>
-                        <td style="text-align:right">
-                          <a class="btn btn-secondary btn-xs" href="/api/materials/${esc(material.id)}/download" download>${ICONS.download} 下载原文件</a>
-                        </td>
-                      </tr>`;
-                    })
-                    .join("")}
-                </tbody>
-              </table>
-            </div>
-          </div>`
-        : "";
-
-      const zhiyunBlock = syncedMediaLessons.length
-        ? `<div class="card" style="overflow:hidden${materials.length ? ";margin-top:16px" : ""}">
-            <div style="padding:14px 16px;border-bottom:1px solid var(--border-subtle);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
-              <div>
-                <strong style="font-size:14px;color:var(--ink-primary)">智云同步课件与课堂转写</strong>
-                <span style="margin-left:8px;font-size:12px;color:var(--ink-muted)">按课次自动拉取 PPT 画面与 ASR 逐句转写</span>
-              </div>
-              <span class="badge badge-blue">共 ${syncedMediaLessons.length} 讲</span>
-            </div>
-            <div style="overflow-x:auto">
-              <table class="materials-table">
-                <thead>
-                  <tr>
-                    <th>课次</th>
-                    <th>日期</th>
-                    <th>课件 / 语音</th>
-                    <th style="text-align:right">操作</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  ${syncedMediaLessons
-                    .map((lesson) => {
-                      const slideCount = asArray(pick(lesson, "slides")).length;
-                      const asrCount = asArray(pick(lesson, "asr")).length;
-                      const replay = pick(lesson, "replayUrl", "replay_url") || "";
-                      return `
-                      <tr>
-                        <td style="font-weight:600;color:var(--ink-primary)">第 ${esc(pick(lesson, "indexNum", "index_num") || "")} 讲 · ${esc(formatLessonTitle(lesson) || "未命名课次")}</td>
-                        <td class="mono" style="font-size:12px;color:var(--ink-muted)">${esc(fmtDate(lesson.date) || "—")}</td>
-                        <td>
-                          <span class="badge badge-neutral">${slideCount} 页 PPT</span>
-                          <span class="badge badge-neutral" style="margin-left:4px">${asrCount} 段 ASR</span>
-                        </td>
-                        <td style="text-align:right;white-space:nowrap">
-                          <div class="inline-actions" style="justify-content:flex-end">
-                            ${replay ? `<a class="btn btn-ghost btn-xs" href="${esc(replay)}" target="_blank" rel="noreferrer noopener">${ICONS.play} 回放</a>` : ""}
-                            <button type="button" class="btn btn-secondary btn-xs" data-open-studio="${esc(course.id)}|${esc(lesson.id)}">${ICONS.book} 打开工作台</button>
-                          </div>
-                        </td>
-                      </tr>`;
-                    })
-                    .join("")}
-                </tbody>
-              </table>
-            </div>
-          </div>`
-        : "";
-
-      tabBody = totalMaterialCount
-        ? `${filesBlock}${zhiyunBlock}`
-        : `<div class="card empty-state">
-            <span class="empty-icon">${ICONS.folder}</span>
-            <strong>暂无课程资料</strong>
-            <span>智云课件与学在浙大附件会自动同步到这里，也可以上传本地 PPTX / PDF / ASR 文本。</span>
-            <button type="button" class="btn btn-primary btn-sm" data-open-upload data-course="${esc(course.id)}">${ICONS.upload} 上传本地资料</button>
-          </div>`;
-    } else {
-      tabBody = ruleEntries.length || links.length
-        ? `<div class="rules-grid">
-            ${ruleEntries
-              .map(
-                (entry) => `
-              <div class="card rule-card">
-                <h4 class="rule-card-title">${esc(entry.title)}</h4>
-                <p class="rule-card-body">${esc(entry.body).replace(/\n/g, "<br/>")}</p>
-              </div>`
-              )
-              .join("")}
-            ${
-              links.length
-                ? `<div class="card rule-card">
-                    <h4 class="rule-card-title">课程链接</h4>
-                    <div class="toolbar-group">
-                      ${links
-                        .map((link) => {
-                          const url = typeof link === "string" ? link : pick(link, "url", "href");
-                          const label = typeof link === "string" ? link : pick(link, "label", "title") || url;
-                          if (!url) return "";
-                          return `<a class="btn btn-secondary btn-xs" href="${esc(url)}" target="_blank" rel="noreferrer noopener">${esc(label)} ${ICONS.external}</a>`;
-                        })
-                        .join("")}
-                    </div>
-                  </div>`
-                : ""
-            }
-          </div>`
-        : `<div class="card empty-state">
-            <span class="empty-icon">${ICONS.shield}</span>
-            <strong>尚未记录课程规则</strong>
-            <span>同步学在浙大课程公告后，考勤、考核与提交规则会显示在这里；对齐笔记中提取的规则提醒会写入课次。</span>
-          </div>`;
-    }
+    const tabBody = lessons.length
+      ? `<div class="lesson-list-grid">
+          ${lessons
+            .slice()
+            .sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")))
+            .map((lesson) => {
+              const slideCount = asArray(pick(lesson, "slides")).length;
+              const asrCount = asArray(pick(lesson, "asr")).length;
+              const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+              const futureLesson = Boolean(lesson.date && /^\d{4}-\d{2}-\d{2}$/.test(lesson.date) && lesson.date > today);
+              const availability = futureLesson
+                ? '<span class="badge badge-neutral">待发布</span>'
+                : !slideCount && !asrCount
+                  ? '<span class="badge badge-amber">无课件 / 转写</span>'
+                  : !slideCount
+                    ? '<span class="badge badge-amber">仅转写</span>'
+                    : !asrCount
+                      ? '<span class="badge badge-amber">仅 PPT</span>'
+                      : '<span class="badge badge-emerald">已就绪</span>';
+              return `<article class="card card-interactive lesson-card" data-open-studio="${esc(course.id)}|${esc(lesson.id)}">
+                <div class="lesson-card-top">
+                  <span class="badge badge-blue">第 ${esc(pick(lesson, "indexNum", "index_num") || "")} 讲</span>
+                  <span style="font-size:12px;color:var(--ink-muted)">${esc(fmtDate(lesson.date))}</span>
+                  ${availability}
+                </div>
+                <h3 class="lesson-card-title">${esc(formatLessonTitle(lesson) || "未命名课次")}</h3>
+                <div class="feed-pipeline">
+                  <span class="badge badge-neutral">${slideCount} 页 PPT</span>
+                  <span class="badge badge-neutral">${asrCount} 段 ASR</span>
+                  ${pick(lesson, "location") ? `<span class="badge badge-neutral">${esc(pick(lesson, "location"))}</span>` : ""}
+                </div>
+                <div class="feed-footer"><span>打开 PPT × ASR 原话工作台</span><span>${ICONS.arrowRight}</span></div>
+              </article>`;
+            })
+            .join("")}
+        </div>`
+      : `<div class="card empty-state">
+          <span class="empty-icon">${ICONS.calendar}</span>
+          <strong>该课程还没有课次</strong>
+          <span>后台匹配智云课堂并完成采集后，讲次会自动出现在这里。</span>
+          <button type="button" class="btn btn-primary btn-sm" data-zy-collect="${esc(course.id)}">${ICONS.refresh} 立即检查采集</button>
+        </div>`;
 
     return `
       <div class="card course-hero" style="border-top:3px solid ${esc(course.color || "#1D5BBF")}">
@@ -2463,26 +2260,13 @@
             ${pick(course, "campus") ? `<span class="badge badge-neutral">${esc(pick(course, "campus"))}</span>` : ""}
           </div>
         </div>
-        <div class="toolbar-group">
-          <button type="button" class="btn btn-secondary btn-sm" data-open-upload data-course="${esc(course.id)}">${ICONS.upload} 补充本地资料</button>
-          <button type="button" class="btn btn-secondary btn-sm danger-text" data-delete-course="${esc(course.id)}">${ICONS.trash} 删除课程</button>
-        </div>
       </div>
 
       ${renderZhiyunPanel(course)}
 
-      <div class="underline-tabs">
-        ${[
-          { id: "lessons", label: `课次与对齐笔记 (${lessons.length})` },
-          { id: "assignments", label: `作业与 DDL (${courseAssignments.length})` },
-          { id: "materials", label: `课程资料 (${totalMaterialCount})` },
-          { id: "rules", label: "考核与课程规则" }
-        ]
-          .map(
-            (tab) =>
-              `<button type="button" class="underline-tab ${state.courseTab === tab.id ? "is-active" : ""}" data-course-tab="${tab.id}">${tab.label}</button>`
-          )
-          .join("")}
+      <div class="course-section-heading">
+        <h2>讲次</h2>
+        <span>${lessons.length} 讲 · PPT 图片与原始 ASR</span>
       </div>
 
       ${tabBody}`;
@@ -2533,271 +2317,184 @@
       return `<div class="card empty-state">
         <span class="empty-icon">${ICONS.book}</span>
         <strong>该课程还没有课次</strong>
-        <span>同步智云课堂或上传本地课件后，才能生成 PPT × ASR 对齐笔记。</span>
+        <span>后台匹配智云课堂并完成采集后，讲次会出现在这里。</span>
         <button type="button" class="btn btn-secondary btn-sm" data-open-course="${esc(state.activeCourseId)}">返回课程详情</button>
       </div>`;
     }
 
-    const notes = lessonNotes(lesson);
-    const manualNotes = pick(notes, "manual") || {};
     const slides = asArray(pick(lesson, "slides"));
-    const status = pick(lesson, "noteStatus", "note_status") || "none";
+    const asr = asArray(pick(lesson, "asr"));
     const replayUrl = pick(lesson, "replayUrl", "replay_url") || "";
-    const keyTakeaways = asArray(pick(notes, "keyTakeaways", "key_takeaways"));
-    const ruleAlerts = asArray(pick(notes, "ruleAlerts", "rule_alerts"));
-    const warnings = asArray(pick(notes, "warnings"));
-    const styleMarkdown = asText(pick(notes, state.noteStyle === "exam" ? "exam" : state.noteStyle === "outline" ? "outline" : "detailed"));
-    const summary = pick(lesson, "summary") || "";
-    const evidence = pick(notes, "evidence") || {};
-    const requirements = asArray(pick(evidence, "requirements"));
-    const evidenceKeyPages = asArray(pick(evidence, "keyPages"));
-
-    const emptyCta = `
-      <div class="card empty-state">
-        <span class="empty-icon">${ICONS.sparkles}</span>
-        <strong>${status === "failed" ? "上次生成失败" : "这讲还没有对齐笔记"}</strong>
-        <span>${
-          slides.length || asArray(pick(lesson, "asr")).length
-            ? "课件与课堂转写已经就位，可以直接用已绑定的模型生成逐页对齐笔记。"
-            : "需要先同步智云课堂的 PPT / ASR，或上传本地课件与转写文本。"
-        }</span>
-        <div class="toolbar-group" style="justify-content:center">
-          <button type="button" class="btn btn-primary btn-sm" data-align-lesson="${esc(lesson.id)}" ${state.aligning ? "disabled" : ""}>
-            ${state.aligning ? '<span class="spinner"></span> 正在生成…' : `${ICONS.sparkles} 立即用 AI 生成 PPT × ASR 对齐笔记`}
-          </button>
-          ${replayUrl ? `<a class="btn btn-secondary btn-sm" href="${esc(replayUrl)}" target="_blank" rel="noreferrer noopener">${ICONS.play} 直达智云回放</a>` : ""}
-          <button type="button" class="btn btn-ghost btn-sm" data-open-upload data-course="${esc(course.id || state.activeCourseId)}">${ICONS.upload} 上传本地课件</button>
-        </div>
-      </div>`;
-
     const slideQuery = String(state.slideSearch || "").trim().toLowerCase();
     const filteredSlides = slides.filter((slide) => {
-      if (state.slideOnlyKey) {
-        const hasTeacher = Boolean(pick(slide, "aiNote", "teacherNote", "teacher_note"));
-        const isKey = Boolean(pick(slide, "isKey", "is_key", "evidenceKey"));
-        const keyScore = Number(pick(slide, "keyScore", "key_score")) || 0;
-        const hasTags = asArray(pick(slide, "tags")).length > 0;
-        if (!hasTeacher && !isKey && !hasTags && keyScore < 55) return false;
-      }
       if (!slideQuery) return true;
-      const pageNum = String(Number(pick(slide, "page")) || "");
+      const page = String(Number(pick(slide, "page")) || "");
       const title = String(pick(slide, "title") || "").toLowerCase();
-      const bulletsText = asArray(pick(slide, "pptBullets", "ppt_bullets")).join(" ").toLowerCase();
-      const noteText = String(pick(slide, "aiNote", "teacherNote", "teacher_note") || "").toLowerCase();
-      const asrText = String(pick(slide, "asrExcerpt", "asr_excerpt") || "").toLowerCase();
+      const bullets = asArray(pick(slide, "pptBullets", "ppt_bullets")).join(" ").toLowerCase();
+      const pageText = asr
+        .filter((segment) => Number(pick(segment, "page")) === Number(pick(slide, "page")))
+        .map((segment) => pick(segment, "text") || "")
+        .join(" ")
+        .toLowerCase();
       return (
-        pageNum === slideQuery ||
-        `p.${pageNum}`.includes(slideQuery) ||
-        `第${pageNum}页`.includes(slideQuery) ||
+        page === slideQuery ||
+        `p.${page}`.includes(slideQuery) ||
+        `第${page}页`.includes(slideQuery) ||
         title.includes(slideQuery) ||
-        bulletsText.includes(slideQuery) ||
-        noteText.includes(slideQuery) ||
-        asrText.includes(slideQuery)
+        bullets.includes(slideQuery) ||
+        pageText.includes(slideQuery)
       );
     });
     const visibleSlides = filteredSlides.slice(0, Math.max(10, state.slideVisibleLimit || 40));
+    const remainingSlides = Math.max(0, filteredSlides.length - visibleSlides.length);
 
-    let body = "";
-    if (state.noteStyle === "detailed") {
-      const slideCards = visibleSlides
-        .map((slide) => {
-          const page = Number(pick(slide, "page")) || 1;
-          const seconds = Number(pick(slide, "createdSec", "created_sec", "timestampSec", "timestamp_sec")) || 0;
-          const asrExcerpt = String(pick(slide, "asrExcerpt", "asr_excerpt") || "");
-          const teacherNote = String(pick(slide, "aiNote", "teacherNote", "teacher_note") || "");
-          const flatPageAsr = asArray(pick(lesson, "asr")).filter(
-            (segment) => Number(pick(segment, "page")) === page
-          );
-          const pageAsrText =
-            asrExcerpt ||
-            (Array.isArray(pick(slide, "asrSegments", "asr_segments")) && asArray(pick(slide, "asrSegments", "asr_segments")).length
-              ? asArray(pick(slide, "asrSegments", "asr_segments")).map((segment) => pick(segment, "text") || "").join("")
-              : flatPageAsr.map((segment) => pick(segment, "text") || "").join(""));
-          const bullets = asArray(pick(slide, "pptBullets", "ppt_bullets"));
-          const keyScore = Number(pick(slide, "keyScore", "key_score")) || 0;
-          const evidenceKey = Boolean(pick(slide, "evidenceKey", "evidence_key")) || keyScore >= 55;
-          const keyReasons = asArray(pick(slide, "keyReasons", "key_reasons"));
-          const emphasisWords = asArray(pick(slide, "emphasisWords", "emphasis_words"));
-          const expanded = state.expandedAsr.has(page);
-          const asrSegments = asArray(pick(lesson, "asr")).filter((segment) => {
-            const start = Number(pick(segment, "startSec", "start_sec")) || 0;
-            const end = Number(pick(slide, "endSec", "end_sec")) || 0;
-            return end && start >= seconds && start < end;
-          });
-          const span = seconds ? `${fmtDuration(seconds)}` : `P.${page}`;
-          return `
-            <article class="card aligned-card ${state.activeSlidePage === page ? "is-selected" : ""} ${evidenceKey ? "is-key" : ""}" id="slide-card-${page}" data-card-slide="${page}">
-              <div class="aligned-card-head">
-                <div class="aligned-card-title-wrap">
-                  <span class="aligned-page-pill mono">P.${page}</span>
-                  <h3 class="aligned-card-title">${esc(pick(slide, "title") || `第 ${page} 页`)}</h3>
-                  ${evidenceKey ? `<span class="zy-key-badge">重点 ${esc(String(keyScore))}</span>` : ""}
-                  <div class="slide-nav-tags">${slideTags(pick(slide, "tags"))}</div>
-                </div>
-                ${
-                  replayUrl
-                    ? `<a class="replay-capsule mono" href="${esc(replayAt(replayUrl, seconds))}" target="_blank" rel="noreferrer noopener" title="打开智云回放并在可支持时定位到该时间点">${ICONS.play} ${esc(span)}</a>`
-                    : `<span class="replay-capsule mono" title="该课次没有回放链接">${ICONS.play} ${esc(span)}</span>`
-                }
-              </div>
+    const slideCards = visibleSlides
+      .map((slide) => {
+        const page = Number(pick(slide, "page")) || 1;
+        const seconds = Number(pick(slide, "createdSec", "created_sec", "timestampSec", "timestamp_sec")) || 0;
+        const bullets = asArray(pick(slide, "pptBullets", "ppt_bullets"));
+        const pageSegments = asr.filter((segment) => Number(pick(segment, "page")) === page);
+        const pageAsrText =
+          String(pick(slide, "asrExcerpt", "asr_excerpt") || "") ||
+          pageSegments.map((segment) => pick(segment, "text") || "").join("");
+        const expanded = state.expandedAsr.has(page);
+        const span = seconds ? fmtDuration(seconds) : `P.${page}`;
+        return `<article class="card aligned-card ${state.activeSlidePage === page ? "is-selected" : ""}" id="slide-card-${page}" data-card-slide="${page}">
+          <div class="aligned-card-head">
+            <div class="aligned-card-title-wrap">
+              <span class="aligned-page-pill mono">P.${page}</span>
+              <h3 class="aligned-card-title">${esc(pick(slide, "title") || `第 ${page} 页`)}</h3>
+            </div>
+            ${
+              replayUrl
+                ? `<a class="replay-capsule mono" href="${esc(replayAt(replayUrl, seconds))}" target="_blank" rel="noreferrer noopener" title="打开智云回放并在可支持时定位到该时间点">${ICONS.play} ${esc(span)}</a>`
+                : `<span class="replay-capsule mono" title="该课次没有回放链接">${ICONS.play} ${esc(span)}</span>`
+            }
+          </div>
+          ${
+            pick(slide, "imgUrl", "img_url")
+              ? `<div class="media-frame"><img class="slide-thumb" src="${esc(pick(slide, "imgUrl", "img_url"))}" alt="第 ${page} 页课件图片" loading="lazy" style="max-height:320px;object-fit:contain"/></div>`
+              : `<div class="media-frame media-frame-empty"><span>这一页没有可显示的 PPT 图片</span></div>`
+          }
+          <div class="aligned-body-grid">
+            <div class="aligned-panel aligned-panel-ppt">
+              <div class="aligned-panel-label">📄 PPT 文字</div>
               ${
-                pick(slide, "imgUrl", "img_url")
-                  ? `<div class="media-frame"><img class="slide-thumb" src="${esc(pick(slide, "imgUrl", "img_url"))}" alt="第 ${page} 页课件缩略图" loading="lazy" style="max-height:240px;object-fit:contain"/></div>`
-                  : ""
+                bullets.length
+                  ? `<ul class="bullet-list">${bullets.map((bullet) => `<li>${esc(bullet)}</li>`).join("")}</ul>`
+                  : `<div class="empty-state-inline">这一页没有提取到文字大纲（可能是图片型课件）。</div>`
               }
-              ${
-                evidenceKey || keyReasons.length || emphasisWords.length
-                  ? `<div class="zy-key-reasons">
-                      <span class="zy-key-reasons-label">重点依据</span>
-                      ${keyReasons.map((reason) => `<span>${esc(reason)}</span>`).join("")}
-                      ${emphasisWords.slice(0, 5).map((word) => `<em>${esc(word)}</em>`).join("")}
-                    </div>`
-                  : ""
-              }
-              <div class="aligned-body-grid">
-                <div class="aligned-panel aligned-panel-ppt">
-                  <div class="aligned-panel-label">📄 PPT 核心内容</div>
+            </div>
+            <div class="aligned-panel aligned-panel-asr">
+              <div class="aligned-panel-label">🎙️ 原始 ASR 转写</div>
+              ${pageAsrText ? `<div class="zy-page-asr">${esc(pageAsrText)}</div>` : `<div class="empty-state-inline">这一页没有对应的课堂转写。</div>`}
+            </div>
+          </div>
+          ${
+            pageSegments.length
+              ? `<div class="raw-asr-wrap">
+                  <button type="button" class="raw-asr-toggle" data-toggle-asr="${page}">
+                    ${ICONS.chevronDown}
+                    <span>${expanded ? "收起逐句原始转写" : `查看逐句原始转写（${pageSegments.length} 段，带时间戳）`}</span>
+                  </button>
                   ${
-                    bullets.length
-                      ? `<ul class="bullet-list">${bullets.map((bullet) => `<li>${esc(bullet)}</li>`).join("")}</ul>`
-                      : `<div class="empty-state-inline">这一页没有提取到文字大纲（可能是图片型课件）。</div>`
+                    expanded
+                      ? `<div class="raw-asr-box">${pageSegments
+                          .map(
+                            (segment) =>
+                              `<div><span class="asr-line-time mono">[${esc(fmtDuration(pick(segment, "startSec", "start_sec")))}]</span><span>${esc(
+                                pick(segment, "text") || ""
+                              )}</span></div>`
+                          )
+                          .join("")}</div>`
+                      : ""
                   }
-                </div>
-                <div class="aligned-panel aligned-panel-asr">
-                  <div class="aligned-panel-label">${teacherNote ? `✨ AI 整理要点 <span class="zy-ai-source">AI 整理</span>` : "🎙️ 课堂原话"}</div>
-                  ${
-                    teacherNote
-                      ? `<ul class="bullet-list"><li>${esc(teacherNote)}</li></ul>`
-                      : pageAsrText
-                        ? `<div class="zy-page-asr">${esc(pageAsrText)}</div>`
-                        : `<div class="empty-state-inline">这一页没有可用的课堂转写。</div>`
-                  }
-                  ${teacherNote && asrExcerpt ? `<div class="exam-callout">${esc(asrExcerpt)}</div>` : ""}
-                </div>
-              </div>
-              <div class="zy-manual-note">
-                <span class="zy-manual-label">我的批注</span>
-                <span class="zy-manual-text">${esc(
-                  (asArray(pick(manualNotes, "pageNotes")).find((item) => Number(item.page) === page) || {}).text ||
-                    "还没有批注"
-                )}</span>
-                <button type="button" class="btn btn-ghost btn-xs" data-zy-annotate="${page}">${ICONS.copy} 编辑</button>
-              </div>
-              ${
-                asrSegments.length
-                  ? `<div class="raw-asr-wrap">
-                      <button type="button" class="raw-asr-toggle" data-toggle-asr="${page}">
-                        ${ICONS.chevronDown}
-                        <span>${expanded ? "收起原始 ASR 转写摘录" : `查看原始 ASR 转写摘录（${asrSegments.length} 段原话）`}</span>
-                      </button>
-                      ${
-                        expanded
-                          ? `<div class="raw-asr-box">${asrSegments
-                              .map(
-                                (segment) =>
-                                  `<div><span class="asr-line-time mono">[${esc(fmtDuration(pick(segment, "startSec", "start_sec")))}]</span><span>${esc(
-                                    pick(segment, "text") || ""
-                                  )}</span></div>`
-                              )
-                              .join("")}</div>`
-                          : ""
-                      }
-                    </div>`
-                  : ""
-              }
-            </article>`;
-        })
-        .join("");
+                </div>`
+              : ""
+          }
+        </article>`;
+      })
+      .join("");
 
-      const remainingSlides = Math.max(0, filteredSlides.length - visibleSlides.length);
-      const moreSlidesBar = remainingSlides
-        ? `<div class="card" style="padding:12px 16px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
-            <span style="font-size:12.5px;color:var(--ink-secondary)">已显示前 ${visibleSlides.length} 页（共 ${filteredSlides.length} 页）</span>
-            <div class="toolbar-group">
-              <button type="button" class="btn btn-secondary btn-xs" data-slide-show-more>再加载 40 页</button>
-              <button type="button" class="btn btn-ghost btn-xs" data-slide-show-all>显示全部 (${filteredSlides.length})</button>
+    const asrOnly = slides.length
+      ? ""
+      : asr.length
+        ? `<div class="card studio-asr-only">
+            <div class="studio-asr-only-head">
+              <span class="badge badge-blue">课堂原始转写</span>
+              <span>${asr.length} 段 · 带时间戳</span>
+            </div>
+            <div class="studio-transcript-list">
+              ${asr
+                .map(
+                  (segment) =>
+                    `<div><span class="asr-line-time mono">[${esc(fmtDuration(pick(segment, "startSec", "start_sec")))}]</span><span>${esc(
+                      pick(segment, "text") || ""
+                    )}</span></div>`
+                )
+                .join("")}
             </div>
           </div>`
-        : "";
+        : `<div class="card empty-state">
+            <span class="empty-icon">${ICONS.book}</span>
+            <strong>这讲还没有 PPT 或 ASR</strong>
+            <span>后台采集完成后会自动出现；也可以返回课程详情手动检查。</span>
+            ${replayUrl ? `<a class="btn btn-secondary btn-sm" href="${esc(replayUrl)}" target="_blank" rel="noreferrer noopener">${ICONS.play} 打开智云回放</a>` : ""}
+          </div>`;
 
-      body = slides.length
-        ? `<div class="studio-dual-pane">
-            <aside class="card slide-rail" aria-label="PPT 逐页导航">
-              <div class="slide-rail-head">
-                <span>PPT 逐页导航</span>
-                <span class="mono">${filteredSlides.length}/${slides.length} 页</span>
-              </div>
-              <div class="slide-rail-controls">
-                <div class="slide-rail-filter-row">
-                  <input id="slide-search-input" class="input" placeholder="筛选页码或关键词…" value="${esc(state.slideSearch)}" />
-                </div>
-                <label class="source-check-row" style="font-size:12px;color:var(--ink-secondary)">
-                  <input type="checkbox" data-slide-only-key ${state.slideOnlyKey ? "checked" : ""} />
-                  <span>仅看重点 / 有讲解页面</span>
-                </label>
-              </div>
-              ${
-                visibleSlides.length
-                  ? visibleSlides
-                      .map((slide) => {
-                        const page = Number(pick(slide, "page")) || 1;
-                        const seconds = Number(pick(slide, "createdSec", "created_sec", "timestampSec", "timestamp_sec")) || 0;
-                        return `
-                  <button type="button" class="slide-nav-card ${state.activeSlidePage === page ? "is-active" : ""} ${Number(pick(slide, "keyScore", "key_score")) >= 55 ? "is-key" : ""}" data-select-slide="${page}">
-                    <div class="slide-nav-top">
-                      <span class="slide-page-badge mono">P.${page}</span>
-                      ${Number(pick(slide, "keyScore", "key_score")) >= 55 ? `<span class="zy-key-mini">重点 ${esc(String(Number(pick(slide, "keyScore", "key_score")) || 0))}</span>` : ""}
-                      <div class="slide-nav-tags">${slideTags(pick(slide, "tags"))}</div>
+    const rail = slides.length
+      ? `<aside class="card slide-rail" aria-label="PPT 逐页导航">
+          <div class="slide-rail-head">
+            <span>PPT 逐页导航</span>
+            <span class="mono">${filteredSlides.length}/${slides.length} 页</span>
+          </div>
+          <div class="slide-rail-controls">
+            <div class="slide-rail-filter-row">
+              <input id="slide-search-input" class="input" placeholder="筛选页码或关键词…" value="${esc(state.slideSearch)}" />
+            </div>
+          </div>
+          ${
+            visibleSlides.length
+              ? visibleSlides
+                  .map((slide) => {
+                    const page = Number(pick(slide, "page")) || 1;
+                    const seconds = Number(pick(slide, "createdSec", "created_sec", "timestampSec", "timestamp_sec")) || 0;
+                    return `<button type="button" class="slide-nav-card ${state.activeSlidePage === page ? "is-active" : ""}" data-select-slide="${page}">
+                      <div class="slide-nav-top"><span class="slide-page-badge mono">P.${page}</span></div>
+                      <div class="slide-nav-title">${esc(pick(slide, "title") || `第 ${page} 页`)}</div>
+                      ${seconds ? `<div class="slide-nav-time mono">▶ ${esc(fmtDuration(seconds))}</div>` : ""}
+                    </button>`;
+                  })
+                  .join("")
+              : `<div class="empty-state-inline">没有符合筛选条件的页码</div>`
+          }
+          ${
+            remainingSlides
+              ? `<button type="button" class="btn btn-secondary btn-xs" data-slide-show-more style="width:100%">加载后续页码（还有 ${remainingSlides} 页）</button>`
+              : ""
+          }
+        </aside>`
+      : "";
+
+    const body = slides.length
+      ? `<div class="studio-dual-pane">
+          ${rail}
+          <div class="aligned-stream">
+            ${visibleSlides.length ? slideCards : `<div class="card empty-state"><strong>没有匹配的 PPT 页面</strong><span>清空筛选条件后再看全部页面。</span></div>`}
+            ${
+              remainingSlides
+                ? `<div class="card" style="padding:12px 16px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+                    <span style="font-size:12.5px;color:var(--ink-secondary)">已显示前 ${visibleSlides.length} 页（共 ${filteredSlides.length} 页）</span>
+                    <div class="toolbar-group">
+                      <button type="button" class="btn btn-secondary btn-xs" data-slide-show-more>再加载 40 页</button>
+                      <button type="button" class="btn btn-ghost btn-xs" data-slide-show-all>显示全部 (${filteredSlides.length})</button>
                     </div>
-                    <div class="slide-nav-title">${esc(pick(slide, "title") || `第 ${page} 页`)}</div>
-                    ${seconds ? `<div class="slide-nav-time mono">▶ ${esc(fmtDuration(seconds))}</div>` : ""}
-                  </button>`;
-                      })
-                      .join("")
-                  : `<div class="empty-state-inline">没有符合筛选条件的页码</div>`
-              }
-              ${
-                remainingSlides
-                  ? `<button type="button" class="btn btn-secondary btn-xs" data-slide-show-more style="width:100%">加载后续页码（还有 ${remainingSlides} 页）</button>`
-                  : ""
-              }
-            </aside>
-            <div class="aligned-stream">
-              ${visibleSlides.length ? slideCards : `<div class="card empty-state"><strong>没有匹配的 PPT 页面</strong><span>请清空筛选条件或关闭「仅看重点」开关。</span></div>`}
-              ${moreSlidesBar}
-            </div>
-          </div>`
-        : `<div class="card">
-            <div class="md-body">${styleMarkdown ? renderMarkdown(styleMarkdown) : renderMarkdown(String(summary || "暂无逐页对齐数据。"))}</div>
-          </div>`;
-    } else {
-      const styleTitle = state.noteStyle === "exam" ? "考前冲刺" : "精简大纲";
-      const markdown = styleMarkdown || asText(pick(notes, "detailed"));
-      const notice = `
-        <div class="view-mode-notice">
-          <span>当前正在查看「<strong>${styleTitle}</strong>」汇总视图；切回「逐页精讲」可浏览 PPT × ASR 双栏逐页对照与原始转写。</span>
-          <button type="button" class="btn btn-secondary btn-xs" data-note-style="detailed">切回逐页精讲</button>
-        </div>`;
-      body = markdown
-        ? `${notice}<div class="card">
-            <div style="display:flex;align-items:center;justify-content:flex-end;gap:10px;flex-wrap:wrap;margin-bottom:4px">
-              <button type="button" class="btn btn-soft btn-xs" data-copy-notes="${esc(state.noteStyle)}">${ICONS.copy} 复制为 Markdown</button>
-            </div>
-            <div class="md-body">${renderMarkdown(markdown)}</div>
-          </div>`
-        : `${notice}<div class="card empty-state">
-            <span class="empty-icon">${ICONS.sparkles}</span>
-            <strong>该风格还没有内容</strong>
-            <span>可以先切换到「逐页精讲」，或点击上方「${status === "ready" ? "AI 重新生成对齐笔记" : "AI 生成对齐笔记"}」按钮。</span>
-          </div>`;
-    }
-
-    const lessonDataMaterials = state.lessonData && state.lessonData.lesson && state.lessonData.lesson.id === lesson.id
-      ? asArray(state.lessonData.materials)
-      : [];
-    const lessonMaterials = (lessonDataMaterials.length ? lessonDataMaterials : asArray(detail && detail.materials)).filter(
-      (material) => pick(material, "lessonId", "lesson_id") === lesson.id || lessonDataMaterials.length
-    );
+                  </div>`
+                : ""
+            }
+          </div>
+        </div>`
+      : asrOnly;
 
     return `
       <div class="card studio-toolbar">
@@ -2815,158 +2512,21 @@
               )
               .join("")}
           </select>
-          <div class="pill-tabs" role="tablist" aria-label="笔记风格切换">
-            ${[
-              { id: "detailed", label: "逐页精讲" },
-              { id: "exam", label: "考前冲刺" },
-              { id: "outline", label: "精简大纲" }
-            ]
-              .map(
-                (style) =>
-                  `<button type="button" class="pill-tab ${state.noteStyle === style.id ? "is-active" : ""}" role="tab" aria-selected="${state.noteStyle === style.id}" data-note-style="${style.id}">${style.label}</button>`
-              )
-              .join("")}
-          </div>
         </div>
         <div class="studio-toolbar-right">
-          ${
-            replayUrl
-              ? `<a class="btn btn-secondary btn-sm" href="${esc(replayUrl)}" target="_blank" rel="noreferrer noopener">${ICONS.play} 直达智云回放</a>`
-              : ""
-          }
-          <button type="button" class="btn btn-secondary btn-sm" data-zy-search>${ICONS.search} 检索本课</button>
-          <button type="button" class="btn btn-ghost btn-sm" data-zy-annotate="0">${ICONS.copy} 本讲批注</button>
-          <button type="button" class="btn btn-secondary btn-sm" data-align-lesson="${esc(lesson.id)}" ${state.aligning ? "disabled" : ""}>
-            ${state.aligning ? `<span class="spinner"></span> 生成中…` : `${ICONS.sparkles} ${status === "ready" ? "重新生成 AI 解读" : "AI 解读（可选）"}`}
-          </button>
+          ${replayUrl ? `<a class="btn btn-secondary btn-sm" href="${esc(replayUrl)}" target="_blank" rel="noreferrer noopener">${ICONS.play} 直达智云回放</a>` : ""}
+          <button type="button" class="btn btn-secondary btn-sm" data-zy-search>${ICONS.search} 检索原话</button>
           <button type="button" class="btn btn-primary btn-sm" data-export-lesson-md="${esc(lesson.id)}">${ICONS.download} 导出 Markdown</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-zy-export-obsidian="${esc(course.id || state.activeCourseId)}">${ICONS.download} 导出 Obsidian</button>
         </div>
       </div>
-
-      ${
-        summary || keyTakeaways.length
-          ? `<section class="card studio-summary-banner">
-              <div>
-                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                  <span class="badge badge-blue">本讲要点</span>
-                  <span style="font-size:12px;color:var(--ink-muted)">${esc(fmtDate(lesson.date))} · ${slides.length} 页 PPT 对齐 · ${
-                    asArray(pick(lesson, "asr")).length
-                  } 段 ASR${
-                    pick(notes, "modelUsed", "model_used") && !/^demo-/i.test(String(pick(notes, "modelUsed", "model_used")))
-                      ? ` · ${esc(pick(notes, "modelUsed", "model_used"))}`
-                      : ""
-                  }</span>
-                </div>
-                ${summary ? `<p style="margin:10px 0 0;font-size:13.5px;line-height:1.7;color:var(--ink-secondary)">${esc(summary)}</p>` : ""}
-                ${
-                  keyTakeaways.length
-                    ? `<ol class="takeaway-list">${keyTakeaways.map((item) => `<li>${esc(item)}</li>`).join("")}</ol>`
-                    : ""
-                }
-              </div>
-              ${
-                ruleAlerts.length || warnings.length
-                  ? `<div class="studio-alert-box">
-                      <div class="studio-alert-title">${ICONS.alert} 规则提醒与生成说明</div>
-                      <div class="studio-alert-body">
-                        ${ruleAlerts
-                          .slice(0, 4)
-                          .map((alert) => `· ${esc(pick(alert, "summary") || alert)}${pick(alert, "evidence") ? `（原文：${esc(pick(alert, "evidence"))}）` : ""}`)
-                          .join("<br/>")}
-                        ${warnings.length ? `<div style="margin-top:6px;color:var(--ink-muted)">${esc(joinNotes(warnings.slice(0, 3)))}</div>` : ""}
-                      </div>
-                    </div>`
-                  : ""
-              }
-            </section>`
-          : ""
-      }
-
-      ${
-        pick(manualNotes, "lectureNote")
-          ? `<section class="card zy-manual-note" style="margin-top:12px">
-              <span class="zy-manual-label">本讲批注</span>
-              <span class="zy-manual-text">${esc(pick(manualNotes, "lectureNote"))}</span>
-              <button type="button" class="btn btn-ghost btn-xs" data-zy-annotate="0">${ICONS.copy} 编辑</button>
-            </section>`
-          : ""
-      }
-
-      ${
-        requirements.length
-          ? `<section class="card zy-evidence-panel" aria-label="口头要求与作业线索">
-              <div class="zy-evidence-head">
-                <div>
-                  <div class="zy-panel-kicker">零模型证据 · 口头要求</div>
-                  <h3 class="zy-evidence-title">老师在这讲提到的要求与线索</h3>
-                </div>
-                <span class="zy-pill">${requirements.length} 条 · 来自原话</span>
-              </div>
-              <div class="zy-req-list">
-                ${requirements
-                  .map((req) => {
-                    const page = Number(pick(req, "page"));
-                    return `<button type="button" class="zy-req-card" data-select-slide="${Number.isFinite(page) ? page : 1}">
-                      <span class="zy-req-kind">${esc(pick(req, "kind") || "线索")}</span>
-                      <span class="zy-req-main">
-                        <strong>${esc(pick(req, "quote") || "")}</strong>
-                        <span>${pick(req, "deadlineText") ? `时间线索：${esc(pick(req, "deadlineText"))} · ` : ""}第 ${esc(pick(lesson, "indexNum", "index_num") || "")} 讲${Number.isFinite(page) ? ` · P.${page}` : ""} · ${esc(fmtDuration(pick(req, "startSec", "start_sec")))}</span>
-                      </span>
-                      <span class="zy-req-arrow">${ICONS.arrowRight}</span>
-                    </button>`;
-                  })
-                  .join("")}
-              </div>
-              <div class="zy-evidence-hint">${ICONS.info} 由规则从 ASR 原话提取，可能有识别误差；请回听确认后再写入作业。</div>
-            </section>`
-          : ""
-      }
-
-      ${
-        evidenceKeyPages.length
-          ? `<section class="card zy-key-summary">
-              <div class="zy-evidence-head">
-                <div><div class="zy-panel-kicker">重点候选</div><h3 class="zy-evidence-title">这讲值得先看的 ${evidenceKeyPages.length} 页</h3></div>
-                <span class="zy-pill">按停留时长 / 原话密度 / 强调词</span>
-              </div>
-              <div class="zy-key-page-list">
-                ${evidenceKeyPages
-                  .map((item) => `<button type="button" class="zy-key-page" data-select-slide="${Number(pick(item, "page")) || 1}">
-                    <span class="mono">P.${esc(String(Number(pick(item, "page")) || 0))}</span>
-                    <span>${esc(pick(item, "title") || "未命名页面")}</span>
-                    <em>重点 ${esc(String(Number(pick(item, "score")) || 0))}</em>
-                  </button>`)
-                  .join("")}
-              </div>
-            </section>`
-          : ""
-      }
-
-      ${
-        !slides.length && !asArray(pick(lesson, "asr")).length && status !== "ready" && !styleMarkdown && !keyTakeaways.length
-          ? emptyCta
-          : ""
-      }
-
-      ${slides.length || status === "ready" || styleMarkdown ? body : ""}
-
-      ${
-        lessonMaterials.length
-          ? `<div class="card" style="margin-top:16px">
-              <h3 class="section-title" style="margin-bottom:10px">${ICONS.file} 本讲课件与资料</h3>
-              <div class="toolbar-group">
-                ${lessonMaterials
-                  .map(
-                    (material) =>
-                      `<a class="btn btn-secondary btn-xs" href="/api/materials/${esc(material.id)}/download" download>${ICONS.download} ${esc(
-                        pick(material, "name") || "文件"
-                      )}</a>`
-                  )
-                  .join("")}
-              </div>
-            </div>`
-          : ""
-      }`;
+      <div class="studio-simple-meta">
+        <span>${esc(fmtDate(lesson.date))}</span>
+        <span>${slides.length} 页 PPT</span>
+        <span>${asr.length} 段原始 ASR</span>
+        ${replayUrl ? `<span>回放可直达</span>` : ""}
+      </div>
+      ${body}`;
   };
 
   /* ========================================================================
@@ -3474,7 +3034,7 @@
               <option value="after30m" ${settings.syncSchedule === "after30m" ? "selected" : ""}>课后 30 分钟内自动检测</option>
               <option value="nightly" ${settings.syncSchedule === "nightly" ? "selected" : ""}>每晚定时增量同步</option>
             </select>
-            <div class="field-hint">自动同步由本机服务执行，不会上传任何课件或笔记到云端。</div>
+            <div class="field-hint">自动同步由本机服务执行，不会上传任何课件或转写到云端。</div>
           </div>
 
           <div class="toolbar-group">
@@ -3785,7 +3345,7 @@
     return `
       <div class="settings-grid">
         <div class="card settings-card">
-          <h3 class="settings-card-title">界面主题与默认笔记风格</h3>
+          <h3 class="settings-card-title">界面主题与导出</h3>
           <p class="settings-card-desc">主题只影响本机浏览器显示，不会改变导出的 Markdown 内容。</p>
 
           <div class="field-group">
@@ -3802,26 +3362,6 @@
                 )
                 .join("")}
             </div>
-          </div>
-
-          <div class="field-group">
-            <label class="field-label" for="set-default-template">默认笔记风格</label>
-            <select id="set-default-template" class="select" data-default-note-style>
-              <option value="detailed" ${settings.defaultNoteStyle === "detailed" ? "selected" : ""}>逐页精讲（PPT + ASR + 原文引用）</option>
-              <option value="exam" ${settings.defaultNoteStyle === "exam" ? "selected" : ""}>考前冲刺（公式、考点与易错点）</option>
-              <option value="outline" ${settings.defaultNoteStyle === "outline" ? "selected" : ""}>精简大纲（课前 / 考前速览）</option>
-            </select>
-          </div>
-
-          <div class="setting-row" style="padding:6px 0">
-            <div>
-              <div class="setting-row-title">生成笔记后自动写入 Obsidian Vault</div>
-              <div class="setting-row-sub">每份笔记落盘为带双向链接的 Markdown</div>
-            </div>
-            <label class="switch">
-              <input type="checkbox" id="toggle-obsidian-sync" ${settings.obsidianSync ? "checked" : ""} />
-              <span class="switch-track"></span>
-            </label>
           </div>
 
           <div class="field-group">
@@ -3874,19 +3414,17 @@
   const renderSettings = () => {
     const tabs = [
       { id: "account", label: "浙大账号与同步" },
-      { id: "models", label: "AI 模型与解析器" },
       { id: "storage", label: "本地存储与导出" }
     ];
     let body = "";
     if (state.settingsTab === "account") body = renderSettingsAccount();
-    else if (state.settingsTab === "models") body = renderSettingsModels();
     else body = renderSettingsStorage();
 
     return `
       <div class="page-header">
         <div>
           <h1 class="page-title">同步中心与设置</h1>
-          <p class="page-subtitle">管理浙大账号、AI 模型与解析器、本地存储和导出。所有凭证只保存在本机。</p>
+          <p class="page-subtitle">管理浙大账号、同步与本地存储。所有凭证只保存在本机。</p>
         </div>
       </div>
       <div class="underline-tabs">
@@ -4389,7 +3927,6 @@
     state.upload = {
       courseId: presetCourseId || state.activeCourseId || state.courses[0].id,
       lessonId: "",
-      autoAlign: true,
       files: [],
       busy: false
     };
@@ -4441,10 +3978,6 @@
           </div>
           <div id="upload-file-list" class="timetable-empty-note" style="margin-top:8px">尚未选择文件</div>
 
-          <label class="source-check-row" style="margin-top:10px">
-            <input type="checkbox" id="upload-auto-align" ${state.upload.autoAlign ? "checked" : ""} />
-            上传后自动生成 PPT × ASR 对齐笔记（需要已绑定模型）
-          </label>
           <div class="field-hint">上传会覆盖同名同课次的资料版本；原始文件保存在本机 data/ 目录。</div>
         </div>
         <div class="modal-footer">
@@ -4505,8 +4038,6 @@
     }
     const lessonSelect = document.getElementById("upload-lesson");
     if (lessonSelect) lessonSelect.addEventListener("change", () => (state.upload.lessonId = lessonSelect.value));
-    const autoAlign = document.getElementById("upload-auto-align");
-    if (autoAlign) autoAlign.addEventListener("change", () => (state.upload.autoAlign = autoAlign.checked));
   };
 
   const submitUpload = async () => {
@@ -4533,12 +4064,12 @@
             name: file.name,
             mimeType: file.type || "application/octet-stream",
             contentBase64,
-            autoAlign: Boolean(state.upload.autoAlign)
+            autoAlign: false
           }
         });
         uploaded += 1;
       }
-      toast(`已上传 ${uploaded} 个文件${state.upload.autoAlign ? "，正在后台解析与对齐" : ""}`, "success");
+      toast(`已上传 ${uploaded} 个文件`, "success");
       closeModal(false);
       await loadCourseDetail(courseId, { force: true });
       await refreshAssignments();
@@ -4885,7 +4416,7 @@
           sources: state.settings.sources || {},
           authcode: options.authcode || "",
           execution: options.execution || "",
-          autoAlign: state.settings.autoAlignNotes !== false,
+          autoAlign: false,
           async: true
         }
       });
@@ -5952,7 +5483,7 @@
       <div class="modal-header">
         <div>
           <h2 class="modal-title">设置</h2>
-          <p class="modal-subtitle">浙大账号、AI 模型、本地数据与后台采集。改动只影响本机。</p>
+          <p class="modal-subtitle">浙大账号、课表校准模型、本地数据与后台采集。改动只影响本机。</p>
         </div>
         <button type="button" class="icon-btn" data-close-modal aria-label="关闭">✕</button>
       </div>
@@ -5993,7 +5524,7 @@
         </section>
 
         <section class="tlt-settings-section">
-          <div class="tlt-settings-head"><span class="tlt-settings-num">02</span><div><h3>AI 模型</h3><p>高级模式默认使用服务端内置模型，可自定义覆盖</p></div></div>
+          <div class="tlt-settings-head"><span class="tlt-settings-num">02</span><div><h3>课表高级模式模型</h3><p>仅用于高级模式课表校准；后台智云采集不调用模型</p></div></div>
           <div class="tlt-settings-body-inner">
             <label class="tlt-model-option ${modelMode === "builtin" ? "is-selected" : ""}">
               <input type="radio" name="tt-model-mode" value="builtin" ${modelMode === "builtin" ? "checked" : ""} />
@@ -6034,11 +5565,11 @@
         </section>
 
         <section class="tlt-settings-section">
-          <div class="tlt-settings-head"><span class="tlt-settings-num">03</span><div><h3>数据管理</h3><p>课表、课件、转写与笔记均保存在本机</p></div></div>
+          <div class="tlt-settings-head"><span class="tlt-settings-num">03</span><div><h3>数据管理</h3><p>课表、课件与转写均保存在本机</p></div></div>
           <div class="tlt-settings-body-inner">
             <div class="tlt-data-card">
               ${ICONS.file}
-              <div><b>${state.courses.length ? `本地数据 · ${state.courses.length} 门课程` : "本地数据 · 暂无课表"}</b><small>清空课表、课件、转写与笔记，不会删除浙大账号与 AI 模型配置</small></div>
+              <div><b>${state.courses.length ? `本地数据 · ${state.courses.length} 门课程` : "本地数据 · 暂无课表"}</b><small>清空课表、课件与转写，不会删除浙大账号与模型配置</small></div>
               <button type="button" class="btn btn-secondary btn-sm" data-tt-settings-clear-data ${state.courses.length ? "" : "disabled"}>清空本地数据</button>
             </div>
           </div>
@@ -6186,7 +5717,7 @@
   };
 
   const clearLocalData = async () => {
-    if (!window.confirm("确定清空本地课表、课件、转写与笔记吗？此操作不可撤销；浙大账号与 AI 模型配置会保留。")) return;
+    if (!window.confirm("确定清空本地课表、课件与转写吗？此操作不可撤销；浙大账号与模型配置会保留。")) return;
     try {
       const data = await api("/api/local-data/clear", { method: "POST", body: {} });
       state.courses = [];
@@ -6557,7 +6088,7 @@
             : `<div class="empty-state" style="padding:28px 10px"><strong>搜索课堂原话</strong><span>输入老师说过的一句话、术语或页码，结果会定位到讲次、页码和时间点。</span></div>`;
     openModal(`<div class="modal-card zy-modal zy-search-modal">
       <div class="modal-header">
-        <div><div class="modal-kicker">原话检索</div><h2 class="modal-title">检索这门课</h2><p class="modal-subtitle">搜 PPT 原文、课堂转写与 AI 要点；结果可直接回到工作台。</p></div>
+        <div><div class="modal-kicker">原话检索</div><h2 class="modal-title">检索这门课</h2><p class="modal-subtitle">搜 PPT 原文与课堂原始转写；结果可直接回到对应页面。</p></div>
         <button type="button" class="icon-btn" data-close-modal aria-label="关闭">${ICONS.close}</button>
       </div>
       <div class="modal-body">
@@ -7807,8 +7338,8 @@
               onboardingCompleted: true,
               identityType: state.onboarding.identityType,
               sources: { ...state.onboarding.sources },
-              autoAlignNotes: true,
-              autoExtractHw: true
+              autoAlignNotes: false,
+              autoExtractHw: false
             }
           });
           state.onboarding.busy = false;
@@ -7882,8 +7413,8 @@
               onboardingCompleted: true,
               identityType: state.onboarding.identityType,
               sources: { ...state.onboarding.sources },
-              autoAlignNotes: true,
-              autoExtractHw: true
+              autoAlignNotes: false,
+              autoExtractHw: false
             }
           });
           state.onboarding.busy = false;
