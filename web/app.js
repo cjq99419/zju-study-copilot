@@ -48,6 +48,10 @@
   const state = {
     view: "timetable",
     theme: "light",
+    command: { open: false, query: "", active: 0, recent: [] },
+    courseEdit: null,
+    forceOnboarding: false,
+    lessonFilter: "all",
     sidebarCollapsed: false,
     mobileMenuOpen: false,
     booted: false,
@@ -171,6 +175,7 @@
       error: "",
       preview: null,
       confirmSelections: new Set(),
+      confirmWeek: null,
       confirming: false,
       reimportMode: "advanced",
       settingsEditingAccount: false
@@ -719,32 +724,39 @@
     const sidebar = document.getElementById("sidebar");
     const backdrop = document.getElementById("sidebar-backdrop");
     if (!sidebar) return;
-    sidebar.classList.toggle("is-collapsed", state.sidebarCollapsed);
     sidebar.classList.toggle("is-mobile-open", state.mobileMenuOpen);
     if (backdrop) backdrop.hidden = !state.mobileMenuOpen;
 
     const navItems = [
-      { id: "schedule", label: "我的课表", icon: "calendar", badge: "" },
-      { id: "courses", label: "我的课程", icon: "book", badge: state.courses.length ? String(state.courses.length) : "" },
-      { id: "settings", label: "同步与设置", icon: "settings", badge: "" }
+      { id: "timetable", label: "课表", icon: "calendar", badge: "" },
+      { id: "courses", label: "课程资料", icon: "book", badge: state.courses.length ? String(state.courses.length) : "" }
     ];
-    const activeNav = state.view === "course-detail" || state.view === "lesson-studio" ? "courses" : state.view;
+    const activeNav =
+      state.view === "courses" || state.view === "course-detail" || state.view === "lesson-studio"
+        ? "courses"
+        : "timetable";
     const nav = document.getElementById("sidebar-nav");
     if (nav) {
-      nav.innerHTML = navItems
-        .map(
-          (item) => `
+      nav.innerHTML =
+        navItems
+          .map(
+            (item) => `
         <button type="button" class="nav-item ${activeNav === item.id ? "is-active" : ""}" data-nav="${item.id}" title="${esc(item.label)}">
           <span class="nav-icon">${ICONS[item.icon]}</span>
           <span class="nav-label">${esc(item.label)}</span>
           ${item.badge ? `<span class="nav-badge">${esc(item.badge)}</span>` : ""}
         </button>`
-        )
-        .join("");
+          )
+          .join("");
     }
 
     const shortcuts = allLessons()
-      .filter(({ lesson }) => pick(lesson, "noteStatus", "note_status") === "ready")
+      .filter(
+        ({ lesson }) =>
+          pick(lesson, "noteStatus", "note_status") === "ready" ||
+          asArray(pick(lesson, "slides")).length > 0 ||
+          asArray(pick(lesson, "asr")).length > 0
+      )
       .slice(0, 3);
     const shortcutsHost = document.getElementById("sidebar-shortcuts");
     if (shortcutsHost) {
@@ -765,11 +777,18 @@
             .join("")
         : `<div class="timetable-empty-note">${
             allLessons().length > 0
-              ? "进入任意课次生成对齐笔记后，会固定显示在这里。"
-              : "完成首次同步后，这里会出现已生成对齐笔记的课次。"
+              ? "打开任意讲次后，会固定显示在这里。"
+              : "同步课表并完成智云采集后，这里会显示最近讲次。"
           }</div>`;
     }
 
+    const footNav = document.getElementById("sidebar-foot-nav");
+    if (footNav) {
+      footNav.innerHTML = `<button type="button" class="nav-item ${state.view === "settings" ? "is-active" : ""}" data-nav="settings" title="设置">
+        <span class="nav-icon">${ICONS.settings}</span>
+        <span class="nav-label">设置</span>
+      </button>`;
+    }
     const identity = document.getElementById("sidebar-identity");
     if (identity) {
       const configured = Boolean(state.vault && state.vault.configured);
@@ -789,29 +808,211 @@
       state.view === "courses" || state.view === "course-detail" || state.view === "lesson-studio"
         ? "courses"
         : "timetable";
-    document.querySelectorAll(".shell-nav-btn").forEach((button) => {
-      button.classList.toggle("is-active", button.dataset.nav === activeNav);
-      if (button.dataset.nav === activeNav) button.setAttribute("aria-current", "page");
+    document.querySelectorAll("#sidebar-nav .nav-item[data-nav]").forEach((button) => {
+      const active = button.dataset.nav === activeNav;
+      button.classList.toggle("is-active", active);
+      if (active) button.setAttribute("aria-current", "page");
       else button.removeAttribute("aria-current");
     });
 
     const context = document.getElementById("topbar-context");
     if (context) {
       const course = courseById(state.activeCourseId);
+      const crumb = (label) => `<span class="topbar-title">${esc(label)}</span>`;
+      const sep = `<span class="topbar-crumb-sep">/</span>`;
+      const meta = (label) => `<span class="topbar-meta">${esc(label)}</span>`;
       if (state.view === "course-detail" && course) {
-        context.innerHTML = `<button type="button" class="topbar-crumb" data-nav="courses">课程资料</button><span class="topbar-crumb-sep">/</span><span class="topbar-crumb-current">${esc(course.name || "课程")}</span>`;
+        context.innerHTML = `${crumb("课程资料")}${sep}${meta(course.name || "课程")}`;
       } else if (state.view === "lesson-studio" && course) {
         const lesson = (state.lessonData && state.lessonData.lesson) || {};
-        context.innerHTML = `<button type="button" class="topbar-crumb" data-open-course="${esc(course.id)}">${esc(course.name || "课程")}</button><span class="topbar-crumb-sep">/</span><span class="topbar-crumb-current">第 ${esc(pick(lesson, "indexNum", "index_num") || "—")} 讲</span>`;
-      } else if (state.vault && state.vault.configured) {
-        context.innerHTML = `<span class="topbar-account"><span class="sync-dot"></span>${esc(state.vault.usernameMasked || "已连接")}</span>`;
+        context.innerHTML = `<button type="button" class="topbar-crumb" data-open-course="${esc(course.id)}">${esc(course.name || "课程")}</button>${sep}${meta(`第 ${pick(lesson, "indexNum", "index_num") || "—"} 讲`)}`;
+      } else if (state.view === "courses") {
+        context.innerHTML = `${crumb("课程资料")}${sep}${meta(`${state.courses.length} 门课程`)}`;
+      } else if (state.view === "settings") {
+        context.innerHTML = `${crumb("设置")}${sep}${meta("本机配置")}`;
       } else {
-        context.innerHTML = "";
+        const semester = importedTimetable() ? semesterLabel() : "尚未导入课表";
+        context.innerHTML = `${crumb("我的课表")}${sep}${meta(semester)}`;
       }
     }
 
     const banner = document.getElementById("demo-banner");
     if (banner) banner.hidden = !state.settings.demoMode;
+  };
+
+  /* ========================================================================
+     Command palette (⌘K)
+     ======================================================================== */
+  const COMMAND_RECENT_KEY = "zju_copilot_command_recent";
+
+  const loadCommandRecent = () => {
+    try {
+      const list = JSON.parse(localStorage.getItem(COMMAND_RECENT_KEY) || "[]");
+      return asArray(list)
+        .filter((entry) => entry && entry.id && entry.label && entry.action)
+        .slice(0, 6);
+    } catch (_) {
+      return [];
+    }
+  };
+
+  const rememberCommand = (item) => {
+    if (!item || !item.id || !item.action) return;
+    const entry = {
+      id: item.id,
+      label: item.label,
+      hint: item.hint || "",
+      icon: item.icon || "search",
+      action: item.action
+    };
+    const list = [entry, ...(state.command.recent || []).filter((existing) => existing.id !== entry.id)].slice(0, 6);
+    state.command.recent = list;
+    try {
+      localStorage.setItem(COMMAND_RECENT_KEY, JSON.stringify(list));
+    } catch (_) {
+      /* ignore quota errors */
+    }
+  };
+
+  const commandBaseItems = () => {
+    const items = [
+      { id: "nav-timetable", group: "跳转", label: "我的课表", hint: "课表", icon: "calendar", action: { nav: "timetable" } },
+      { id: "nav-courses", group: "跳转", label: "课程资料", hint: "课程", icon: "book", action: { nav: "courses" } },
+      { id: "nav-settings", group: "跳转", label: "设置", hint: "账号 / 模型", icon: "settings", action: { action: "settings" } }
+    ];
+    for (const course of state.courses) {
+      items.push({
+        id: `course:${course.id}`,
+        group: "课程",
+        label: course.name || course.id,
+        hint: [course.teacher, course.semester].filter(Boolean).join(" · "),
+        icon: "book",
+        action: { course: course.id }
+      });
+    }
+    allLessons()
+      .filter(({ lesson }) => pick(lesson, "noteStatus", "note_status") === "ready")
+      .slice(0, 8)
+      .forEach(({ course, lesson }) => {
+        items.push({
+          id: `studio:${(course && course.id) || ""}:${lesson.id}`,
+          group: "最近讲次",
+          label: `${(course && course.name) || "课程"} · 第 ${pick(lesson, "indexNum", "index_num") || ""} 讲`,
+          hint: formatLessonTitle(lesson),
+          icon: "play",
+          action: { studio: `${(course && course.id) || ""}|${lesson.id}` }
+        });
+      });
+    items.push(
+      { id: "action-reimport", group: "操作", label: "重新导入 / 切换课表模式", hint: "教务账号", icon: "refresh", action: { action: "reimport" } },
+      { id: "action-export", group: "操作", label: "导出课表 .ics", hint: "日历文件", icon: "download", action: { action: "export" } },
+      { id: "action-theme", group: "操作", label: "切换深浅色主题", hint: "外观", icon: "settings", action: { action: "theme" } }
+    );
+    return items;
+  };
+
+  const commandRecentItems = () =>
+    (state.command.recent || []).map((entry) => ({
+      ...entry,
+      id: `recent:${entry.id}`,
+      group: "最近"
+    }));
+
+  const commandAllItems = () => [...commandRecentItems(), ...commandBaseItems()];
+
+  const filteredCommandItems = () => {
+    const query = String(state.command.query || "").trim().toLowerCase();
+    if (!query) {
+      const recentIds = new Set((state.command.recent || []).map((entry) => entry.id));
+      return commandAllItems().filter((item) => item.group === "最近" || !recentIds.has(item.id));
+    }
+    return commandBaseItems().filter((item) => `${item.label} ${item.hint || ""}`.toLowerCase().includes(query));
+  };
+
+  const renderCommandPalette = () => {
+    let root = document.getElementById("command-root");
+    if (!root) {
+      root = document.createElement("div");
+      root.id = "command-root";
+      root.className = "cmdk-root";
+      document.body.appendChild(root);
+    }
+    if (!state.command.open) {
+      root.hidden = true;
+      root.innerHTML = "";
+      return;
+    }
+    const items = filteredCommandItems();
+    const active = clamp(Number(state.command.active) || 0, 0, Math.max(0, items.length - 1));
+    state.command.active = active;
+    root.hidden = false;
+    let list = "";
+    let lastGroup = "";
+    items.forEach((item, index) => {
+      if (item.group !== lastGroup) {
+        list += `<div class="cmdk-group-label">${esc(item.group)}</div>`;
+        lastGroup = item.group;
+      }
+      list += `<button type="button" class="cmdk-item ${index === active ? "is-active" : ""}" data-command-item="${esc(item.id)}">
+        <span class="cmdk-ico">${ICONS[item.icon] || ICONS.search}</span>
+        <span>${esc(item.label)}</span>
+        ${item.hint ? `<small>${esc(item.hint)}</small>` : ""}
+      </button>`;
+    });
+    root.innerHTML = `<div class="cmdk" role="dialog" aria-modal="true" aria-label="命令面板">
+      <div class="cmdk-input">
+        ${ICONS.search}
+        <input id="command-input" type="text" placeholder="搜索课程、讲次，或跳转…" value="${esc(state.command.query)}" autocomplete="off" spellcheck="false" />
+        <span class="kbd">ESC</span>
+      </div>
+      <div class="cmdk-list">${items.length ? list : `<div class="cmdk-empty">没有匹配的命令或课程</div>`}</div>
+      <div class="cmdk-foot"><span>↑↓ 选择</span><span>↵ 打开</span><span>esc 关闭</span></div>
+    </div>`;
+    const input = document.getElementById("command-input");
+    if (input) {
+      input.focus();
+      const end = input.value.length;
+      try {
+        input.setSelectionRange(end, end);
+      } catch (_) {
+        /* ignore */
+      }
+    }
+  };
+
+  const openCommandPalette = () => {
+    state.command = { open: true, query: "", active: 0, recent: state.command.recent || [] };
+    renderCommandPalette();
+  };
+
+  const closeCommandPalette = () => {
+    state.command.open = false;
+    state.command.active = 0;
+    renderCommandPalette();
+  };
+
+  const executeCommandItem = (id) => {
+    const rawId = String(id || "");
+    const isRecent = rawId.startsWith("recent:");
+    const baseId = isRecent ? rawId.slice("recent:".length) : rawId;
+    const item = isRecent
+      ? (state.command.recent || []).find((entry) => entry.id === baseId)
+      : commandBaseItems().find((entry) => entry.id === baseId);
+    if (!item) return;
+    closeCommandPalette();
+    rememberCommand({ id: baseId, label: item.label, hint: item.hint, icon: item.icon, action: item.action });
+    const action = item.action || {};
+    if (action.nav) navigateTo(action.nav);
+    else if (action.course) openCourse(action.course);
+    else if (action.studio) {
+      const [courseId, lessonId] = String(action.studio).split("|");
+      openLessonStudio(courseId, lessonId);
+    } else if (action.action === "settings") openSettingsModal();
+    else if (action.action === "reimport") {
+      if (importedTimetable()) openReimportModal(true);
+      else navigateTo("timetable");
+    } else if (action.action === "export") exportTimetableIcs();
+    else if (action.action === "theme") applyTheme(state.theme === "dark" ? "light" : "dark");
   };
 
   /* ========================================================================
@@ -955,7 +1156,7 @@
      Theme
      ======================================================================== */
   const applyTheme = (theme, persist = true) => {
-    const next = ["light", "eyecare", "dark"].includes(theme) ? theme : "light";
+    const next = ["light", "dark"].includes(theme) ? theme : "light";
     state.theme = next;
     document.documentElement.setAttribute("data-theme", next);
     if (persist) {
@@ -1928,46 +2129,91 @@
     const sync = zhiyunSyncFor(course.id);
     const job = zhiyunJobFor(course.id, true) || zhiyunJobFor(course.id);
     const running = Boolean(job && ["queued", "running"].includes(job.status));
-    const last = binding && binding.lastCollectedAt ? `上次采集：${fmtDate(binding.lastCollectedAt)}` : "尚未采集";
+    const autoPolicy = state.settings.zhiyunAutoSync || (state.zhiyun.sync && state.zhiyun.sync.policy) || {};
+    const autoEnabled = autoPolicy.enabled !== false;
+    const interval = Number(autoPolicy.intervalMinutes) || 60;
+    const lastAt = binding && binding.lastCollectedAt ? fmtDateTime(binding.lastCollectedAt) : "";
+    const lessonCount = Number(pick(course, "lessonCount")) || 0;
+    const status = (sync && sync.status) || "";
+    const needBinding = !binding || status === "needs_binding";
+    const authRequired = status === "auth_required";
+    const failed = status === "failed";
     const syncLabel = zhiyunSyncLabel(sync);
-    const boundTitle = binding
+
+    const title = binding
       ? `${binding.teacher || "授课教师未记录"}${binding.title ? ` · ${binding.title}` : ""}`
       : "还没确认智云课堂";
-    const boundDesc = binding
-      ? "只采集这个课堂的讲次、PPT 与转写；更换课堂不会改动课表。"
-      : "同名课程可能有多个平行班。先确认一次，之后只采集这个课堂。";
+    const desc = binding
+      ? "后台会自动采集这个课堂的讲次、PPT 与原始 ASR，课后按间隔增量更新，不需要手动操作。"
+      : "同名课程可能有多个平行班。确认一次后，系统会自动采集并持续增量更新。";
+
+    const meta = binding
+      ? `${
+          autoEnabled
+            ? `<span class="zy-pill is-ok">${ICONS.check} 自动采集 · 每 ${interval} 分钟</span>`
+            : `<span class="zy-pill is-warn">自动采集已关闭</span>`
+        }
+        <span class="zy-pill">${lastAt ? `上次采集 ${esc(lastAt)}` : "尚未采集"}</span>
+        ${lessonCount ? `<span class="zy-pill">${lessonCount} 讲</span>` : ""}
+        ${syncLabel ? `<span class="zy-pill">${esc(syncLabel)}</span>` : ""}`
+      : `<span class="zy-pill">未确认课堂</span>`;
+
+    const actions = running
+      ? `<span class="zy-pill is-ok"><span class="spinner"></span> 正在采集…</span>`
+      : authRequired
+        ? `<button type="button" class="btn btn-primary btn-sm" data-open-settings>${ICONS.shield} 重新登录智云</button>`
+        : failed
+          ? `<button type="button" class="btn btn-primary btn-sm" data-zy-collect="${esc(course.id)}">${ICONS.refresh} 重试采集</button>`
+          : needBinding
+            ? `<button type="button" class="btn btn-primary btn-sm" data-zy-confirm="${esc(course.id)}">确认课堂</button>`
+            : !autoEnabled
+              ? `<button type="button" class="btn btn-primary btn-sm" data-zy-collect="${esc(course.id)}">${ICONS.refresh} 立即采集</button>
+                 <button type="button" class="btn btn-ghost btn-sm" data-zy-auto-settings>开启自动采集</button>`
+              : `<button type="button" class="btn btn-ghost btn-sm" data-zy-collect="${esc(course.id)}">${ICONS.refresh} 立即检查</button>`;
+
+    const exportsBlock = binding
+      ? `<span class="zy-panel-exports">
+          <button type="button" class="btn btn-ghost btn-xs" data-zy-export-md="${esc(course.id)}">Markdown</button>
+          <button type="button" class="btn btn-ghost btn-xs" data-zy-export-obsidian="${esc(course.id)}">Obsidian</button>
+        </span>`
+      : "";
+
+    const notices = [
+      authRequired
+        ? `<div class="zy-notice is-warn">${ICONS.alert}<span>${esc(sync.reason || "智云登录已失效，自动采集已暂停。重新登录后会继续。")}</span></div>`
+        : "",
+      status === "needs_binding"
+        ? `<div class="zy-notice is-warn">${ICONS.alert}<span>${esc(sync.reason || "检测到同名平行班，请先确认课堂；确认前不会拉取讲次。")}</span></div>`
+        : "",
+      status === "needs_search"
+        ? `<div class="zy-notice">${ICONS.info}<span>${esc(sync.reason || "暂未找到匹配的智云课堂，确认课程或稍后重试。")}</span></div>`
+        : "",
+      failed
+        ? `<div class="zy-notice is-error">${ICONS.alert}<span>${esc(sync.reason || "自动采集失败，可重试；后续仍会自动检查。")}</span></div>`
+        : "",
+      !autoEnabled && binding
+        ? `<div class="zy-notice">${ICONS.info}<span>自动采集已关闭。可以到「设置 → 后台采集」重新开启，也可以在此手动采集。</span></div>`
+        : ""
+    ]
+      .filter(Boolean)
+      .join("");
+
     return `<section class="card zy-panel" aria-label="智云课堂资料">
       <div class="zy-panel-main">
         <div class="zy-panel-mark">${ICONS.play}</div>
         <div class="zy-panel-copy">
-          <div class="zy-panel-kicker">智云课堂 · 课程资料</div>
-          <h3 class="zy-panel-title">${esc(boundTitle)}</h3>
-          <p class="zy-panel-desc">${esc(boundDesc)}</p>
-          <div class="zy-panel-meta">
-            ${binding ? `<span class="zy-pill is-ok">${ICONS.check} 已确认</span>` : `<span class="zy-pill">未确认</span>`}
-            ${syncLabel ? `<span class="zy-pill">${esc(syncLabel)}</span>` : ""}
-            <span>${esc(last)}</span>
-            ${binding && binding.source === "auto" ? "<span>系统推荐，可更换</span>" : ""}
-          </div>
+          <div class="zy-panel-kicker">智云课堂 · 自动采集</div>
+          <h3 class="zy-panel-title">${esc(title)}</h3>
+          <p class="zy-panel-desc">${esc(desc)}</p>
+          <div class="zy-panel-meta">${meta}</div>
         </div>
       </div>
       <div class="zy-panel-actions">
-        ${
-          binding
-            ? `<button type="button" class="btn btn-ghost btn-sm" data-zy-change="${esc(course.id)}">更换课堂</button>`
-            : `<button type="button" class="btn btn-secondary btn-sm" data-zy-confirm="${esc(course.id)}">确认课堂</button>`
-        }
-        <button type="button" class="btn btn-primary btn-sm" data-zy-collect="${esc(course.id)}" ${running ? "disabled" : ""}>
-          ${running ? '<span class="spinner"></span> 正在采集…' : `${ICONS.refresh} ${binding ? "采集 / 更新资料" : "采集资料"}`}
-        </button>
-        <button type="button" class="btn btn-ghost btn-sm" data-zy-export-md="${esc(course.id)}">${ICONS.download} Markdown</button>
-        <button type="button" class="btn btn-ghost btn-sm" data-zy-export-obsidian="${esc(course.id)}">${ICONS.download} Obsidian</button>
+        ${actions}
+        ${exportsBlock}
       </div>
       ${renderZhiyunJobProgress(job, course)}
-      ${sync && sync.status === "auth_required" ? `<div class="zy-notice is-warn">${ICONS.alert}<span>${esc(sync.reason || "智云登录已失效，后台任务已暂停。请在设置中重新登录后再继续。")}</span></div>` : ""}
-      ${sync && sync.status === "needs_binding" ? `<div class="zy-notice is-warn">${ICONS.alert}<span>${esc(sync.reason || "检测到同名平行班，请先确认课堂；确认前不会拉取讲次。")}</span></div>` : ""}
-      ${sync && sync.status === "needs_search" ? `<div class="zy-notice">${ICONS.info}<span>${esc(sync.reason || "暂未找到匹配的智云课堂，可以手动搜索或稍后重试。")}</span></div>` : ""}
-      ${sync && sync.status === "failed" ? `<div class="zy-notice is-error">${ICONS.alert}<span>${esc(sync.reason || "后台自动采集失败，可稍后重试。")}</span></div>` : ""}
+      ${notices}
     </section>`;
   };
 
@@ -2043,11 +2289,52 @@
         .includes(query);
     });
 
+    const rows = list
+      .map((course) => {
+        const detail = state.details.get(course.id);
+        const lessons = asArray(detail && detail.lessons);
+        const slideTotal = lessons.reduce((sum, lesson) => sum + asArray(pick(lesson, "slides")).length, 0);
+        const sessionCount = Math.max(scheduledSessions(course).length, lessons.length);
+        const binding = zhiyunBindingFor(course.id);
+        const sync = zhiyunSyncFor(course.id);
+        const statusBadges = [];
+        if (binding) statusBadges.push('<span class="badge badge-emerald">智云已确认</span>');
+        if (sync) {
+          if (sync.status === "needs_binding") statusBadges.push('<span class="badge badge-amber">待确认课堂</span>');
+          else if (sync.status === "auth_required") statusBadges.push('<span class="badge badge-rose">需重新登录</span>');
+          else if (["queued", "running"].includes(sync.status)) statusBadges.push('<span class="badge badge-blue">后台采集中</span>');
+          else if (sync.status === "ready") statusBadges.push('<span class="badge badge-emerald">资料已就绪</span>');
+          else if (sync.status === "partial") statusBadges.push('<span class="badge badge-amber">部分就绪</span>');
+          else if (sync.status === "failed") statusBadges.push('<span class="badge badge-rose">后台失败</span>');
+        }
+        if (pick(course, "isDemo", "is_demo")) statusBadges.push('<span class="badge badge-violet">示例</span>');
+        if (!statusBadges.length) statusBadges.push('<span class="badge badge-neutral">待采集</span>');
+        return `<div class="course-row" role="link" tabindex="0" data-open-course="${esc(course.id)}">
+          <span class="course-row-main">
+            <span class="course-row-dot" style="--course-color:${esc(course.color || "#7170ff")}"></span>
+            <span class="course-row-text">
+              <b>${esc(course.name)}${course.code ? ` <span class="mono" style="color:var(--ink-quaternary);font-size:10.5px">${esc(course.code)}</span>` : ""}</b>
+              <small>${esc([course.teacher, course.location].filter(Boolean).join(" · ") || "教师 / 地点待同步")}</small>
+            </span>
+          </span>
+          <span class="course-row-meta">${esc(course.semester || "—")}</span>
+          <span class="course-row-stat">${sessionCount} 讲</span>
+          <span class="course-row-stat">${slideTotal} 页</span>
+          <span class="course-row-status">${statusBadges.join("")}</span>
+          <span class="course-row-arrow">${ICONS.arrowRight}</span>
+        </div>`;
+      })
+      .join("");
+
     return `
       <div class="page-header">
         <div>
           <h1 class="page-title">课程资料</h1>
           <p class="page-subtitle">按课程查看智云讲次、逐页 PPT 图片与带时间戳的原始 ASR 转写</p>
+        </div>
+        <div class="toolbar-group">
+          <span class="badge badge-neutral mono">${state.courses.length} 门课程</span>
+          <button type="button" class="btn btn-secondary btn-sm" data-nav="schedule">${ICONS.calendar}去课表导入</button>
         </div>
       </div>
 
@@ -2067,93 +2354,165 @@
         </div>
       </div>
 
-      <div class="courses-grid">
-        ${
-          list.length === 0
-            ? `<div class="card empty-state" style="grid-column:1/-1">
-                <span class="empty-icon">${ICONS.book}</span>
-                <strong>${state.courses.length ? "没有匹配的课程" : "还没有课程"}</strong>
-                <span>${state.courses.length ? "换一个关键词或学期试试。" : "连接浙大账号同步课表，或新建一门课程 / 加载虚构示例。"}</span>
-                <div class="toolbar-group" style="justify-content:center">
-                  <button type="button" class="btn btn-primary btn-sm" data-nav="timetable">前往我的课表导入</button>
-                </div>
-              </div>`
-            : list
-                .map((course) => {
-                  const detail = state.details.get(course.id);
-                  const lessons = asArray(detail && detail.lessons);
-                  const slideTotal = lessons.reduce((sum, lesson) => sum + asArray(pick(lesson, "slides")).length, 0);
-                  const asrTotal = lessons.reduce((sum, lesson) => sum + asArray(pick(lesson, "asr")).length, 0);
-                  const latest = defaultLessonFor(detail) || lessons.find((lesson) => lesson.date) || null;
-                  const binding = zhiyunBindingFor(course.id);
-                  const lastAt = pick(course, "lastSyncedAt", "last_synced_at") || (binding && binding.lastCollectedAt) || "";
-                  return `
-                  <article class="card card-interactive course-card" data-open-course="${esc(course.id)}">
-                    <div class="course-card-accent" style="background:${esc(course.color || "#1D5BBF")}"></div>
-                    <div class="course-card-head">
-                      <div>
-                        <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px;flex-wrap:wrap">
-                          ${course.code ? `<span class="badge badge-neutral mono">${esc(course.code)}</span>` : ""}
-                          ${course.semester ? `<span class="badge badge-blue">${esc(course.semester)}</span>` : ""}
-                          ${zhiyunBindingFor(course.id) ? '<span class="badge badge-emerald">智云已确认</span>' : ""}
-                          ${
-                            (() => {
-                              const sync = zhiyunSyncFor(course.id);
-                              if (!sync) return "";
-                              if (sync.status === "needs_binding") return '<span class="badge badge-amber">待确认课堂</span>';
-                              if (sync.status === "auth_required") return '<span class="badge badge-rose">需要重新登录</span>';
-                              if (["queued", "running"].includes(sync.status)) return '<span class="badge badge-blue">后台采集中</span>';
-                              if (sync.status === "ready") return '<span class="badge badge-emerald">资料已就绪</span>';
-                              if (sync.status === "partial") return '<span class="badge badge-amber">部分就绪</span>';
-                              if (sync.status === "failed") return '<span class="badge badge-rose">后台失败</span>';
-                              return "";
-                            })()
-                          }
-                          ${zhiyunJobFor(course.id, true) && !["queued", "running"].includes((zhiyunSyncFor(course.id) || {}).status || "") ? '<span class="badge badge-blue">采集中</span>' : ""}
-                          ${pick(course, "isDemo", "is_demo") ? '<span class="badge badge-violet">示例</span>' : ""}
-                        </div>
-                        <h3 class="course-card-title">${esc(course.name)}</h3>
-                        <div class="course-card-meta">${esc(
-                          [course.teacher, pick(course, "scheduleText", "schedule_text") || (asArray(course.schedule).length ? "" : ""), course.location]
-                            .filter(Boolean)
-                            .join(" · ") || "教师 / 地点待同步"
-                        )}</div>
-                      </div>
-                    </div>
-
-                    <div class="course-metrics">
-                      <div class="course-metric">
-                        <div class="course-metric-num">${lessons.length}</div>
-                        <div class="course-metric-label">课次</div>
-                      </div>
-                      <div class="course-metric">
-                        <div class="course-metric-num">${slideTotal}</div>
-                        <div class="course-metric-label">PPT 页</div>
-                      </div>
-                      <div class="course-metric">
-                        <div class="course-metric-num">${asrTotal}</div>
-                        <div class="course-metric-label">ASR 段</div>
-                      </div>
-                    </div>
-
-                    <div class="course-card-foot">
-                      <span>${lastAt ? `${binding ? "采集" : "同步"}：${esc(relativeTime(lastAt))}` : "尚未采集"}</span>
-                      ${
-                        latest
-                          ? `<button type="button" class="btn btn-soft btn-xs" data-open-studio="${esc(course.id)}|${esc(latest.id)}">打开最新讲次 ${ICONS.arrowRight}</button>`
-                          : `<span class="badge badge-neutral">暂无课次</span>`
-                      }
-                    </div>
-                  </article>`;
-                })
-                .join("")
-        }
-      </div>`;
+      ${
+        list.length === 0
+          ? `<div class="empty-state course-empty">
+              <span class="empty-icon">${ICONS.book}</span>
+              <strong>${state.courses.length ? "没有匹配的课程" : "还没有课程"}</strong>
+              <span>${state.courses.length ? "换一个关键词或学期试试。" : "连接浙大账号导入课表后，课程会自动出现在这里。"}</span>
+              <button type="button" class="btn btn-primary btn-sm" data-nav="timetable">前往课表导入</button>
+            </div>`
+          : `<div class="course-list">
+              <div class="course-list-head">
+                <span>课程</span><span>学期</span><span>讲次</span><span>PPT</span><span>状态</span><span></span>
+              </div>
+              ${rows}
+            </div>`
+      }`;
   };
 
   /* ========================================================================
      View 3B: Course detail
      ======================================================================== */
+
+  const meaningfulLessonTitle = (lesson) => {
+    const raw = formatLessonTitle(lesson).replace(/^第\s*\d+\s*讲[：:\s·-]*/, "").trim();
+    if (!raw) return "";
+    if (/^(第\s*)?\d+(\s*[-–~～]\s*\d+)?\s*节$/.test(raw)) return "";
+    if (/^\d{1,2}:\d{2}\s*[-–~～]\s*\d{1,2}:\d{2}$/.test(raw)) return "";
+    return raw;
+  };
+
+  const weeksToInput = (weeks) => {
+    const list = asArray(weeks)
+      .map((week) => Number(week))
+      .filter((week) => Number.isInteger(week) && week > 0)
+      .sort((a, b) => a - b);
+    if (!list.length) return "";
+    const groups = [];
+    let start = list[0];
+    let end = list[0];
+    for (let i = 1; i < list.length; i += 1) {
+      const week = list[i];
+      if (week === end + 1) {
+        end = week;
+      } else {
+        groups.push([start, end]);
+        start = week;
+        end = week;
+      }
+    }
+    groups.push([start, end]);
+    return groups.map(([a, b]) => (a === b ? String(a) : `${a}-${b}`)).join(",");
+  };
+
+  const parseWeeksInput = (value) => {
+    const weeks = new Set();
+    for (const part of String(value || "").split(/[，,、;；\s]+/).filter(Boolean)) {
+      const range = part.match(/^(\d+)\s*[-~–—]\s*(\d+)$/);
+      if (range) {
+        const start = Number(range[1]);
+        const end = Number(range[2]);
+        for (let week = Math.min(start, end); week <= Math.max(start, end); week += 1) {
+          if (week > 0) weeks.add(week);
+        }
+        continue;
+      }
+      const single = part.match(/^(\d+)$/);
+      if (single && Number(single[1]) > 0) weeks.add(Number(single[1]));
+    }
+    return [...weeks].sort((a, b) => a - b);
+  };
+
+  const slotPeriodValues = (slot) => {
+    const parse = (value) => {
+      const str = String(value === undefined || value === null ? "" : value).trim();
+      const range = str.match(/^(\d+)\s*[-~–—]\s*(\d+)$/);
+      if (range) return { start: Number(range[1]), end: Number(range[2]) };
+      const num = Number(str);
+      if (Number.isInteger(num) && num > 0) return { start: num, end: num };
+      return null;
+    };
+    const start = parse(pick(slot, "startPeriod", "start_period"));
+    const end = parse(pick(slot, "endPeriod", "end_period"));
+    if (!start && !end) return null;
+    return {
+      start: start ? start.start : end.start,
+      end: end ? end.end : start.end
+    };
+  };
+
+  const courseWeekList = (slot) => {
+    const rawWeeks = pick(slot, "weeks");
+    let weeks = asArray(rawWeeks)
+      .map((week) => Number(week))
+      .filter((week) => Number.isInteger(week) && week > 0)
+      .sort((a, b) => a - b);
+    if (!weeks.length && typeof rawWeeks === "string" && rawWeeks.trim()) {
+      weeks = parseWeeksInput(rawWeeks);
+    }
+    if (weeks.length) return weeks;
+    const total = termInfo().totalWeeks;
+    const oddEven = String(pick(slot, "oddEven", "odd_even") || "");
+    const list = [];
+    for (let week = 1; week <= total; week += 1) {
+      if (oddEven === "单周" && week % 2 === 0) continue;
+      if (oddEven === "双周" && week % 2 === 1) continue;
+      list.push(week);
+    }
+    return list;
+  };
+
+  const sessionDate = (week, dayOfWeek) => {
+    const info = termInfo();
+    if (!info.monday || !info.totalWeeks) return "";
+    const day = Number(dayOfWeek);
+    if (day < 1 || day > 7) return "";
+    const date = new Date(
+      info.monday.getFullYear(),
+      info.monday.getMonth(),
+      info.monday.getDate() + (Number(week) - 1) * 7 + (day - 1)
+    );
+    return isoOf(date);
+  };
+
+  const scheduledSessions = (course) => {
+    const sessions = [];
+    for (const slot of asArray(pick(course, "schedule"))) {
+      const day = Number(pick(slot, "dayOfWeek", "day_of_week"));
+      if (!(day >= 1 && day <= 7)) continue;
+      if (!slotPeriodValues(slot)) continue;
+      for (const week of courseWeekList(slot)) {
+        const date = sessionDate(week, day);
+        if (date) sessions.push({ date, week, slot });
+      }
+    }
+    return sessions;
+  };
+
+  const mergeCourseLessons = (course, lessons) => {
+    const byDate = new Map();
+    for (const lesson of lessons) {
+      const date = String(pick(lesson, "date") || "").slice(0, 10);
+      if (date && !byDate.has(date)) byDate.set(date, lesson);
+    }
+    const entries = [];
+    const usedDates = new Set();
+    for (const session of scheduledSessions(course)) {
+      if (usedDates.has(session.date)) continue;
+      usedDates.add(session.date);
+      entries.push({ date: session.date, slot: session.slot, week: session.week, lesson: byDate.get(session.date) || null });
+    }
+    for (const lesson of lessons) {
+      const date = String(pick(lesson, "date") || "").slice(0, 10);
+      if (!date || usedDates.has(date)) continue;
+      entries.push({ date, slot: null, week: null, lesson });
+    }
+    entries.sort((a, b) => String(a.date).localeCompare(String(b.date)));
+    return entries.map((entry, index) => ({ ...entry, index: index + 1 }));
+  };
+
+
   const renderCourseDetail = () => {
     const detail = state.details.get(state.activeCourseId);
     const course = (detail && detail.course) || courseById(state.activeCourseId);
@@ -2197,54 +2556,141 @@
       .map((entry) => ({ ...entry, body: asText(rules[entry.key]) }))
       .filter((entry) => entry.body);
 
-    const tabBody = lessons.length
-      ? `<div class="lesson-list-grid">
-          ${lessons
-            .slice()
-            .sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")))
-            .map((lesson) => {
-              const slideCount = asArray(pick(lesson, "slides")).length;
-              const asrCount = asArray(pick(lesson, "asr")).length;
-              const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
-              const futureLesson = Boolean(lesson.date && /^\d{4}-\d{2}-\d{2}$/.test(lesson.date) && lesson.date > today);
-              const availability = futureLesson
-                ? '<span class="badge badge-neutral">待发布</span>'
-                : !slideCount && !asrCount
-                  ? '<span class="badge badge-amber">无课件 / 转写</span>'
-                  : !slideCount
-                    ? '<span class="badge badge-amber">仅转写</span>'
-                    : !asrCount
-                      ? '<span class="badge badge-amber">仅 PPT</span>'
-                      : '<span class="badge badge-emerald">已就绪</span>';
-              return `<article class="card card-interactive lesson-card" data-open-studio="${esc(course.id)}|${esc(lesson.id)}">
-                <div class="lesson-card-top">
-                  <span class="badge badge-blue">第 ${esc(pick(lesson, "indexNum", "index_num") || "")} 讲</span>
-                  <span style="font-size:12px;color:var(--ink-muted)">${esc(fmtDate(lesson.date))}</span>
-                  ${availability}
-                </div>
-                <h3 class="lesson-card-title">${esc(formatLessonTitle(lesson) || "未命名课次")}</h3>
-                <div class="feed-pipeline">
-                  <span class="badge badge-neutral">${slideCount} 页 PPT</span>
-                  <span class="badge badge-neutral">${asrCount} 段 ASR</span>
-                  ${pick(lesson, "location") ? `<span class="badge badge-neutral">${esc(pick(lesson, "location"))}</span>` : ""}
-                </div>
-                <div class="feed-footer"><span>打开 PPT × ASR 原话工作台</span><span>${ICONS.arrowRight}</span></div>
-              </article>`;
-            })
-            .join("")}
+    const lessonEntries = mergeCourseLessons(course, lessons);
+    const todayIsoValue = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Shanghai",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit"
+    }).format(new Date());
+
+    const collectedEntries = lessonEntries.filter((entry) => entry.lesson).slice().reverse();
+    const pendingEntries = lessonEntries.filter((entry) => !entry.lesson).slice().reverse();
+
+    const sessionMeta = (entry) => {
+      const slot = entry.slot;
+      const day = Number(pick(slot, "dayOfWeek", "day_of_week"));
+      const periods = slotPeriodValues(slot);
+      const room = String(pick(entry.lesson, "location") || pick(slot, "room") || "").trim();
+      return [
+        entry.week ? `第 ${entry.week} 周` : "",
+        periods ? `${WEEKDAY_LABELS[day] || ""} 第 ${periods.start}-${periods.end} 节` : "",
+        room
+      ]
+        .filter(Boolean)
+        .join(" · ");
+    };
+
+    const collectedRows = collectedEntries
+      .map((entry) => {
+        const lesson = entry.lesson;
+        const slideCount = asArray(pick(lesson, "slides")).length;
+        const asrCount = asArray(pick(lesson, "asr")).length;
+        const futureLesson = Boolean(lesson.date && /^\d{4}-\d{2}-\d{2}$/.test(lesson.date) && lesson.date > todayIsoValue);
+        const availability = futureLesson
+          ? '<span class="badge badge-neutral">待发布</span>'
+          : !slideCount && !asrCount
+            ? '<span class="badge badge-amber">无课件 / 转写</span>'
+            : !slideCount
+              ? '<span class="badge badge-amber">仅转写</span>'
+              : !asrCount
+                ? '<span class="badge badge-amber">仅 PPT</span>'
+                : '<span class="badge badge-emerald">已就绪</span>';
+        return `<div class="lesson-row" role="link" tabindex="0" data-open-studio="${esc(course.id)}|${esc(lesson.id)}">
+          <span class="lesson-row-index"><b>第 ${entry.index} 讲</b><span>${esc(fmtDate(entry.date))}</span></span>
+          <span class="lesson-row-main">
+            <b>${esc(meaningfulLessonTitle(lesson) || "课堂记录")}</b>
+            <small>${esc(sessionMeta(entry) || "打开 PPT × ASR 原话工作台")}</small>
+          </span>
+          <span class="lesson-row-badges">
+            <span class="badge badge-neutral mono">${slideCount} 页</span>
+            <span class="badge badge-neutral mono">${asrCount} 段</span>
+            ${availability}
+          </span>
+          <span class="lesson-row-arrow">${ICONS.arrowRight}</span>
+        </div>`;
+      })
+      .join("");
+
+    const pendingRows = pendingEntries
+      .map((entry) => `<div class="lesson-row is-pending">
+          <span class="lesson-row-index"><b>第 ${entry.index} 讲</b><span>${esc(fmtDate(entry.date))}</span></span>
+          <span class="lesson-row-main">
+            <b>课表安排</b>
+            <small>${esc(sessionMeta(entry) || "按课表周次列出")} · 尚未采集</small>
+          </span>
+          <span class="lesson-row-badges">
+            ${entry.week ? `<span class="badge badge-neutral">第 ${entry.week} 周</span>` : ""}
+            <span class="badge badge-amber">未采集</span>
+          </span>
+          <span class="lesson-row-actions">
+            <button type="button" class="btn btn-ghost btn-xs" data-zy-collect="${esc(course.id)}">${ICONS.refresh} 检查采集</button>
+          </span>
+        </div>`)
+      .join("");
+
+    const tabBody = lessonEntries.length
+      ? `<div class="lesson-groups">
+          ${
+            collectedEntries.length
+              ? `<div class="lesson-group">
+                  <div class="lesson-group-head"><span>已采集课次</span><small>${collectedEntries.length} 讲的 PPT / ASR 已入库，点击打开工作台</small></div>
+                  <div class="lesson-list">${collectedRows}</div>
+                </div>`
+              : ""
+          }
+          ${
+            pendingEntries.length
+              ? `<div class="lesson-group">
+                  <div class="lesson-group-head"><span>课表排课 · 尚未采集</span><small>${pendingEntries.length} 讲按课表周次自动列出，采集后会自动并入上方，不是已保存的课次</small></div>
+                  <div class="lesson-list">${pendingRows}</div>
+                </div>`
+              : ""
+          }
         </div>`
-      : `<div class="card empty-state">
+      : `<div class="empty-state course-empty">
           <span class="empty-icon">${ICONS.calendar}</span>
           <strong>该课程还没有课次</strong>
-          <span>后台匹配智云课堂并完成采集后，讲次会自动出现在这里。</span>
+          <span>课表中没有可用的上课时间；导入课表或编辑课程时间后，这里会按周次列出每一讲。</span>
           <button type="button" class="btn btn-primary btn-sm" data-zy-collect="${esc(course.id)}">${ICONS.refresh} 立即检查采集</button>
         </div>`;
 
-    return `
-      <div class="card course-hero" style="border-top:3px solid ${esc(course.color || "#1D5BBF")}">
+    const description = String(pick(course, "description") || "").trim();
+    const facts = [
+      { label: "上课时间", value: scheduleSummary(asArray(pick(course, "schedule"))) },
+      { label: "教师", value: course.teacher || "" },
+      { label: "教室", value: course.location || "" },
+      { label: "学期", value: course.semester || "" },
+      { label: "学分", value: course.credits !== null && course.credits !== undefined ? String(course.credits) : "" },
+      { label: "课程代码", value: course.code || "" }
+    ].filter((fact) => fact.value);
+    const infoCard = `<div class="card course-info">
+      <div class="course-info-head">
         <div>
-          <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap">
-            <button type="button" class="btn btn-ghost btn-xs" data-nav="courses">${ICONS.arrowLeft} 返回课程列表</button>
+          <h3>课程信息</h3>
+          <p>来自教务与智云的信息都汇总在这里，可以手动修改。</p>
+        </div>
+        <button type="button" class="btn btn-secondary btn-sm" data-course-edit="${esc(course.id)}">编辑课程</button>
+      </div>
+      ${
+        description
+          ? `<p class="course-description">${esc(description).replace(/\n/g, "<br>")}</p>`
+          : `<p class="course-description is-empty">还没有课程描述。点「编辑课程」补充课程简介、考核说明或注意事项。</p>`
+      }
+      <div class="course-facts">
+        ${facts
+          .map(
+            (fact) => `<div class="course-fact"><span>${esc(fact.label)}</span><b>${esc(fact.value)}</b></div>`
+          )
+          .join("")}
+      </div>
+    </div>`;
+
+    return `
+      <div class="card course-hero" style="--course-color:${esc(course.color || "#7170ff")}">
+        <div>
+          <div class="course-hero-top">
+            <button type="button" class="btn btn-ghost btn-xs" data-nav="courses">${ICONS.arrowLeft} 课程资料</button>
             ${course.code ? `<span class="badge badge-neutral mono">${esc(course.code)}</span>` : ""}
             ${course.semester ? `<span class="badge badge-blue">${esc(course.semester)}</span>` : ""}
           </div>
@@ -2254,18 +2700,210 @@
             ${course.location ? `<span class="badge badge-neutral">${ICONS.pin} ${esc(course.location)}</span>` : ""}
             ${course.credits ? `<span class="badge badge-neutral">${esc(String(course.credits))} 学分</span>` : ""}
             ${pick(course, "campus") ? `<span class="badge badge-neutral">${esc(pick(course, "campus"))}</span>` : ""}
+            <span class="badge badge-neutral mono">${lessonEntries.length} 讲</span>
           </div>
         </div>
       </div>
 
+      ${infoCard}
+
       ${renderZhiyunPanel(course)}
 
-      <div class="course-section-heading">
-        <h2>讲次</h2>
-        <span>${lessons.length} 讲 · PPT 图片与原始 ASR</span>
+      <div class="course-section-heading course-section-heading-with-filter">
+        <div class="course-section-heading-main">
+          <h2>讲次</h2>
+          <span>${lessonEntries.length} 讲 · 已采集 ${collectedEntries.length} 讲，课表排课 ${pendingEntries.length} 讲</span>
+        </div>
       </div>
 
       ${tabBody}`;
+  };
+
+  const courseScheduleDraft = (course) =>
+    asArray(course.schedule).map((slot) => ({
+      dayOfWeek: Number(pick(slot, "dayOfWeek", "day_of_week")) || 1,
+      startPeriod: Number(pick(slot, "startPeriod", "start_period")) || 1,
+      endPeriod: Number(pick(slot, "endPeriod", "end_period")) || Number(pick(slot, "startPeriod", "start_period")) || 1,
+      weeks: courseWeekList(slot),
+      room: String(pick(slot, "room") || ""),
+      startTime: String(pick(slot, "startTime", "start_time") || ""),
+      endTime: String(pick(slot, "endTime", "end_time") || "")
+    }));
+
+  const openCourseEditor = (courseId) => {
+    const course = courseById(courseId);
+    if (!course) return;
+    state.courseEdit = {
+      courseId,
+      draft: {
+        name: course.name || "",
+        code: course.code || "",
+        teacher: course.teacher || "",
+        semester: course.semester || "",
+        campus: course.campus || "",
+        location: course.location || "",
+        credits: course.credits !== null && course.credits !== undefined ? String(course.credits) : "",
+        description: course.description || "",
+        schedule: courseScheduleDraft(course)
+      }
+    };
+    renderCourseEditorModal();
+  };
+
+  const courseEditorSlotRow = (slot, index, periods) => `<div class="course-editor-slot" data-slot-row="${index}">
+      <select class="select" data-slot-day aria-label="星期">
+        ${WEEKDAY_LABELS.slice(1)
+          .map((label, i) => `<option value="${i + 1}" ${Number(slot.dayOfWeek) === i + 1 ? "selected" : ""}>${label}</option>`)
+          .join("")}
+      </select>
+      <select class="select" data-slot-start aria-label="开始节次">
+        ${periods
+          .map((period) => `<option value="${period.n}" ${Number(slot.startPeriod) === period.n ? "selected" : ""}>${period.n} 节</option>`)
+          .join("")}
+      </select>
+      <span class="course-editor-dash">–</span>
+      <select class="select" data-slot-end aria-label="结束节次">
+        ${periods
+          .map((period) => `<option value="${period.n}" ${Number(slot.endPeriod) === period.n ? "selected" : ""}>${period.n} 节</option>`)
+          .join("")}
+      </select>
+      <input class="input mono" data-slot-weeks aria-label="周次" placeholder="周次 5,7,9-18" value="${esc(weeksToInput(slot.weeks))}" />
+      <input class="input" data-slot-room aria-label="教室" placeholder="教室" value="${esc(slot.room || "")}" />
+      <button type="button" class="icon-btn" data-course-slot-remove="${index}" aria-label="删除这个时间段">✕</button>
+    </div>`;
+
+  const renderCourseEditorModal = () => {
+    const edit = state.courseEdit;
+    if (!edit) return;
+    const draft = edit.draft;
+    const periods = timetablePeriods();
+    const slots = draft.schedule.length
+      ? draft.schedule
+      : [{ dayOfWeek: 1, startPeriod: 1, endPeriod: 2, weeks: [], room: draft.location || "" }];
+    openModal(`<div class="modal-card modal-card-wide course-editor-modal">
+      <div class="modal-header">
+        <div>
+          <h2 class="modal-title">编辑课程</h2>
+          <p class="modal-subtitle">名称、教师、时间、教室与描述都会写入本机；手动修改后请勿直接覆盖同步数据。</p>
+        </div>
+        <button type="button" class="icon-btn" data-close-modal aria-label="关闭">✕</button>
+      </div>
+      <div class="modal-body modal-scroll">
+        <div class="course-editor-grid">
+          <label class="tlt-field"><span class="tlt-label">课程名称</span><input id="ce-name" class="input" value="${esc(draft.name)}" placeholder="课程名称" /></label>
+          <label class="tlt-field"><span class="tlt-label">课程代码</span><input id="ce-code" class="input mono" value="${esc(draft.code)}" placeholder="例如 CS201" /></label>
+          <label class="tlt-field"><span class="tlt-label">教师</span><input id="ce-teacher" class="input" value="${esc(draft.teacher)}" placeholder="任课教师" /></label>
+          <label class="tlt-field"><span class="tlt-label">学期</span><input id="ce-semester" class="input" value="${esc(draft.semester)}" placeholder="例如 2026-2027 秋冬" /></label>
+          <label class="tlt-field"><span class="tlt-label">校区</span><input id="ce-campus" class="input" value="${esc(draft.campus)}" placeholder="例如 工程师学院" /></label>
+          <label class="tlt-field"><span class="tlt-label">教室</span><input id="ce-location" class="input" value="${esc(draft.location)}" placeholder="例如 工教二 101" /></label>
+          <label class="tlt-field"><span class="tlt-label">学分</span><input id="ce-credits" class="input mono" inputmode="decimal" value="${esc(draft.credits)}" placeholder="例如 2" /></label>
+        </div>
+        <label class="tlt-field course-editor-desc">
+          <span class="tlt-label">课程描述</span>
+          <textarea id="ce-description" class="textarea" rows="4" placeholder="课程简介、考核说明或注意事项…">${esc(draft.description)}</textarea>
+        </label>
+        <div class="course-editor-schedule">
+          <div class="course-editor-schedule-head">
+            <span>上课时间</span>
+            <small>周次支持 5,7,9-18 的写法；节次按当前作息换算起止时刻。</small>
+          </div>
+          <div class="course-editor-slots">
+            ${slots.map((slot, index) => courseEditorSlotRow(slot, index, periods)).join("")}
+          </div>
+          <div class="toolbar-group">
+            <button type="button" class="btn btn-secondary btn-sm" data-course-slot-add>＋ 添加时间段</button>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-close-modal>取消</button>
+        <button type="button" class="btn btn-primary" data-course-edit-save>保存课程</button>
+      </div>
+    </div>`, { noFocus: true });
+  };
+
+  const captureCourseEditorDraft = () => {
+    const edit = state.courseEdit;
+    if (!edit) return;
+    const read = (id) => {
+      const el = document.getElementById(id);
+      return el ? el.value : "";
+    };
+    edit.draft = {
+      ...edit.draft,
+      name: read("ce-name"),
+      code: read("ce-code"),
+      teacher: read("ce-teacher"),
+      semester: read("ce-semester"),
+      campus: read("ce-campus"),
+      location: read("ce-location"),
+      credits: read("ce-credits"),
+      description: read("ce-description"),
+      schedule: [...document.querySelectorAll("[data-slot-row]")].map((row) => {
+        const start = Number((row.querySelector("[data-slot-start]") || {}).value) || 1;
+        const end = Number((row.querySelector("[data-slot-end]") || {}).value) || start;
+        return {
+          dayOfWeek: Number((row.querySelector("[data-slot-day]") || {}).value) || 1,
+          startPeriod: clamp(start, 1, 14),
+          endPeriod: clamp(end, start, 14),
+          weeks: parseWeeksInput((row.querySelector("[data-slot-weeks]") || {}).value),
+          room: String((row.querySelector("[data-slot-room]") || {}).value || "").trim()
+        };
+      })
+    };
+  };
+
+  const saveCourseEditor = async () => {
+    const edit = state.courseEdit;
+    if (!edit) return;
+    captureCourseEditorDraft();
+    const draft = edit.draft;
+    if (!draft.name.trim()) {
+      toast("请填写课程名称", "warn");
+      return;
+    }
+    const periods = timetablePeriods();
+    const schedule = draft.schedule.map((slot) => {
+      const start = clamp(Number(slot.startPeriod) || 1, 1, 14);
+      const end = clamp(Number(slot.endPeriod) || start, start, 14);
+      return {
+        dayOfWeek: clamp(Number(slot.dayOfWeek) || 1, 1, 7),
+        startPeriod: start,
+        endPeriod: end,
+        startTime: (periods[start - 1] || {}).start || "",
+        endTime: (periods[end - 1] || {}).end || "",
+        weeks: slot.weeks,
+        room: slot.room || ""
+      };
+    });
+    try {
+      const data = await api(`/api/courses/${encodeURIComponent(edit.courseId)}`, {
+        method: "PATCH",
+        body: {
+          name: draft.name.trim(),
+          code: draft.code.trim(),
+          teacher: draft.teacher.trim(),
+          semester: draft.semester.trim(),
+          campus: draft.campus.trim(),
+          location: draft.location.trim(),
+          description: draft.description.trim(),
+          credits: draft.credits.trim() === "" ? null : Number(draft.credits),
+          schedule
+        }
+      });
+      const course = data.course;
+      if (course) {
+        state.courses = state.courses.map((item) => (item.id === course.id ? { ...item, ...course } : item));
+        const detail = state.details.get(course.id);
+        if (detail) detail.course = { ...detail.course, ...course };
+      }
+      state.courseEdit = null;
+      closeModal(false);
+      renderAll({ keepScroll: true });
+      toast("课程信息已保存", "success");
+    } catch (err) {
+      toast(err.message, "error");
+    }
   };
 
   /* ========================================================================
@@ -2282,6 +2920,13 @@
         return `<span class="slide-tag badge-neutral">${esc(value)}</span>`;
       })
       .join("");
+
+  const meaningfulSlideTitle = (slide, page) => {
+    const raw = String(pick(slide, "title") || "").trim();
+    if (!raw) return "";
+    const generic = [`第 ${page} 页`, `第${page}页`, `P.${page}`, `P${page}`];
+    return generic.includes(raw) ? "" : raw;
+  };
 
   const lessonNotes = (lesson) => pick(lesson, "notes") || {};
 
@@ -2355,36 +3000,51 @@
           pageSegments.map((segment) => pick(segment, "text") || "").join("");
         const expanded = state.expandedAsr.has(page);
         const span = seconds ? fmtDuration(seconds) : `P.${page}`;
-        return `<article class="card aligned-card ${state.activeSlidePage === page ? "is-selected" : ""}" id="slide-card-${page}" data-card-slide="${page}">
+        const hasImage = Boolean(pick(slide, "imgUrl", "img_url"));
+        const slideTitle = meaningfulSlideTitle(slide, page);
+        const hasText = bullets.length > 0 || Boolean(pageAsrText);
+        const layoutClass = !hasImage ? "is-text-only" : !hasText ? "is-media-only" : "";
+        return `<article class="card aligned-card ${layoutClass} ${state.activeSlidePage === page ? "is-selected" : ""}" id="slide-card-${page}" data-card-slide="${page}">
           <div class="aligned-card-head">
             <div class="aligned-card-title-wrap">
               <span class="aligned-page-pill mono">P.${page}</span>
-              <h3 class="aligned-card-title">${esc(pick(slide, "title") || `第 ${page} 页`)}</h3>
+              ${slideTitle ? `<h3 class="aligned-card-title">${esc(slideTitle)}</h3>` : ""}
             </div>
             ${
               replayUrl
-                ? `<a class="replay-capsule mono" href="${esc(replayAt(replayUrl, seconds))}" target="_blank" rel="noreferrer noopener" title="打开智云回放并在可支持时定位到该时间点">${ICONS.play} ${esc(span)}</a>`
-                : `<span class="replay-capsule mono" title="该课次没有回放链接">${ICONS.play} ${esc(span)}</span>`
+                ? `<a class="replay-capsule mono" href="${esc(replayAt(replayUrl, seconds))}" target="_blank" rel="noreferrer noopener" title="打开智云回放并在可支持时定位到该时间点">${ICONS.play} ${esc(seconds ? span : "回放")}</a>`
+                : seconds
+                  ? `<span class="replay-capsule mono">${ICONS.play} ${esc(span)}</span>`
+                  : ""
             }
           </div>
           ${
-            pick(slide, "imgUrl", "img_url")
+            hasImage
               ? `<div class="media-frame"><img class="slide-thumb" src="${esc(pick(slide, "imgUrl", "img_url"))}" alt="第 ${page} 页课件图片" loading="lazy" style="max-height:320px;object-fit:contain"/></div>`
-              : `<div class="media-frame media-frame-empty"><span>这一页没有可显示的 PPT 图片</span></div>`
+              : ""
+          }
+          ${
+            !hasText
+              ? `<div class="aligned-inline-note">本页没有可提取的文字或课堂转写。</div>`
+              : ""
           }
           <div class="aligned-body-grid">
-            <div class="aligned-panel aligned-panel-ppt">
+            ${
+              bullets.length
+                ? `<div class="aligned-panel aligned-panel-ppt">
               <div class="aligned-panel-label">📄 PPT 文字</div>
-              ${
-                bullets.length
-                  ? `<ul class="bullet-list">${bullets.map((bullet) => `<li>${esc(bullet)}</li>`).join("")}</ul>`
-                  : `<div class="empty-state-inline">这一页没有提取到文字大纲（可能是图片型课件）。</div>`
-              }
-            </div>
-            <div class="aligned-panel aligned-panel-asr">
+              <ul class="bullet-list">${bullets.map((bullet) => `<li>${esc(bullet)}</li>`).join("")}</ul>
+            </div>`
+                : ""
+            }
+            ${
+              pageAsrText
+                ? `<div class="aligned-panel aligned-panel-asr">
               <div class="aligned-panel-label">🎙️ 原始 ASR 转写</div>
-              ${pageAsrText ? `<div class="zy-page-asr">${esc(pageAsrText)}</div>` : `<div class="empty-state-inline">这一页没有对应的课堂转写。</div>`}
-            </div>
+              <div class="zy-page-asr">${esc(pageAsrText)}</div>
+            </div>`
+                : ""
+            }
           </div>
           ${
             pageSegments.length
@@ -2455,10 +3115,11 @@
                   .map((slide) => {
                     const page = Number(pick(slide, "page")) || 1;
                     const seconds = Number(pick(slide, "createdSec", "created_sec", "timestampSec", "timestamp_sec")) || 0;
-                    return `<button type="button" class="slide-nav-card ${state.activeSlidePage === page ? "is-active" : ""}" data-select-slide="${page}">
-                      <div class="slide-nav-top"><span class="slide-page-badge mono">P.${page}</span></div>
-                      <div class="slide-nav-title">${esc(pick(slide, "title") || `第 ${page} 页`)}</div>
-                      ${seconds ? `<div class="slide-nav-time mono">▶ ${esc(fmtDuration(seconds))}</div>` : ""}
+                    const railTitle = meaningfulSlideTitle(slide, page);
+                    return `<button type="button" class="slide-nav-item ${state.activeSlidePage === page ? "is-active" : ""}" data-select-slide="${page}">
+                      <span class="slide-nav-p mono">${page}</span>
+                      <span class="slide-nav-title">${esc(railTitle)}</span>
+                      <span class="slide-nav-time mono">${seconds ? esc(fmtDuration(seconds)) : ""}</span>
                     </button>`;
                   })
                   .join("")
@@ -2503,7 +3164,9 @@
               .map(
                 (item) =>
                   `<option value="${esc(item.id)}" ${item.id === lesson.id ? "selected" : ""}>第 ${esc(pick(item, "indexNum", "index_num") || "")} 讲${
-                    formatLessonTitle(item) ? ` · ${esc(formatLessonTitle(item))}` : ""
+                    meaningfulLessonTitle(item)
+                      ? ` · ${esc(meaningfulLessonTitle(item))}`
+                      : ""
                   }${item.date ? ` (${esc(fmtDate(item.date))})` : ""}</option>`
               )
               .join("")}
@@ -2936,502 +3599,6 @@
     }
     if (state.modelDraft) return state.modelDraft;
     return state.models.find((model) => model.id === state.editingModelId) || state.models[0] || null;
-  };
-
-  const renderSettingsAccount = () => {
-    const settings = state.settings;
-    const sources = settings.sources || {};
-    const configured = Boolean(state.vault && state.vault.configured);
-    return `
-      <div class="settings-grid">
-        <div class="card settings-card">
-          <h3 class="settings-card-title">浙大统一身份认证（本机加密）</h3>
-          <p class="settings-card-desc">账号密码只保存在本机的 AES-256-GCM 加密保险箱中，直连学校官方系统，不经过任何第三方服务器。</p>
-          ${
-            configured
-              ? `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px">
-                  <span class="badge badge-emerald">已保存凭据</span>
-                  <span class="mono" style="font-size:12px;color:var(--ink-secondary)">${esc(state.vault.usernameMasked || "")}</span>
-                  <span class="badge ${state.vault.hasSessionCookies ? "badge-blue" : "badge-neutral"}">${
-                    state.vault.hasSessionCookies ? "已有可用会话 Cookie" : "暂无会话 Cookie"
-                  }</span>
-                  ${
-                    state.zjuTestResult
-                      ? `<span class="badge ${state.zjuTestResult.ok ? "badge-emerald" : "badge-rose"}">${
-                          state.zjuTestResult.ok
-                            ? `已验证 · ${esc(state.zjuTestResult.testedAt)}`
-                            : `验证失败 · ${esc(state.zjuTestResult.testedAt)}`
-                        }</span>`
-                      : ""
-                  }
-                </div>`
-              : `<div class="privacy-callout" style="margin-bottom:12px">
-                  <span class="privacy-callout-icon">${ICONS.shield}</span>
-                  <div>还没有保存浙大账号。填写后可测试登录并同步教务课表与智云课堂。</div>
-                  ${
-                    state.zjuTestResult
-                      ? `<span class="badge ${state.zjuTestResult.ok ? "badge-emerald" : "badge-rose"}">${esc(
-                          state.zjuTestResult.ok ? `已验证 · ${state.zjuTestResult.testedAt}` : state.zjuTestResult.message || "验证失败"
-                        )}</span>`
-                      : ""
-                  }
-                </div>`
-          }
-
-          <div class="field-group">
-            <label class="field-label" for="set-student-id">统一身份认证学号</label>
-            <input id="set-student-id" class="input mono" placeholder="如 22500001" autocomplete="username" value="${esc(state.accountDraft.studentId || "")}" />
-          </div>
-
-          <div class="field-group">
-            <label class="field-label" for="set-password">统一认证密码</label>
-            <div style="display:flex;gap:8px">
-              <input id="set-password" type="password" class="input mono" placeholder="仅保存在本机加密保险箱" autocomplete="current-password" value="${esc(
-                state.accountDraft.password || ""
-              )}" />
-              <button type="button" class="btn btn-secondary btn-sm" data-toggle-password aria-label="显示或隐藏密码">${ICONS.eye}</button>
-            </div>
-          </div>
-
-          <div class="toolbar-group" style="padding-top:4px">
-            <button type="button" class="btn btn-primary btn-sm" data-save-credentials>保存凭据</button>
-            <button type="button" class="btn btn-secondary btn-sm" data-test-connection>测试登录</button>
-            <button type="button" class="btn btn-ghost btn-sm danger-text" data-clear-credentials ${configured ? "" : "disabled"}>清除已保存凭据</button>
-          </div>
-          <div class="field-hint">如遇到图形验证码，应用会暂停并弹出验证码输入，由你本人完成。</div>
-        </div>
-
-        <div class="card settings-card">
-          <h3 class="settings-card-title">数据源与自动同步</h3>
-          <p class="settings-card-desc">选择同步哪些学校系统。关闭某源不会删除已经同步到本机的内容。</p>
-          ${[
-            { key: "jw", title: "研究生教务课表 (yjsy)", sub: "课程、官方教学周历、时间、地点、教师与教务备注" },
-            { key: "zhiyun", title: "智云课堂 (PPT 与 ASR)", sub: "每讲回放链接、课件与语音转写" }
-          ]
-            .map(
-              (row) => `
-            <div class="setting-row">
-              <div>
-                <div class="setting-row-title">${esc(row.title)}</div>
-                <div class="setting-row-sub">${esc(row.sub)}</div>
-              </div>
-              <label class="switch">
-                <input type="checkbox" data-toggle-source="${row.key}" ${sources[row.key] ? "checked" : ""} />
-                <span class="switch-track"></span>
-              </label>
-            </div>`
-            )
-            .join("")}
-
-          <div class="field-group" style="margin-top:4px">
-            <label class="field-label" for="set-sync-schedule">同步策略</label>
-            <select id="set-sync-schedule" class="select" data-sync-schedule>
-              <option value="manual" ${settings.syncSchedule === "manual" ? "selected" : ""}>仅手动点击「立即同步」</option>
-              <option value="after30m" ${settings.syncSchedule === "after30m" ? "selected" : ""}>课后 30 分钟内自动检测</option>
-              <option value="nightly" ${settings.syncSchedule === "nightly" ? "selected" : ""}>每晚定时增量同步</option>
-            </select>
-            <div class="field-hint">自动同步由本机服务执行，不会上传任何课件或转写到云端。</div>
-          </div>
-
-          <div class="toolbar-group">
-            <button type="button" class="btn btn-primary btn-sm" data-sync-now>${ICONS.refresh} 立即同步</button>
-            <button type="button" class="btn btn-secondary btn-sm" data-demo-seed>加载虚构示例体验</button>
-            <button type="button" class="btn btn-ghost btn-sm danger-text" data-demo-clear>清除演示数据</button>
-          </div>
-        </div>
-      </div>
-
-      <div class="card settings-card">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
-          <div>
-            <h3 class="settings-card-title">最近同步日志</h3>
-            <p class="settings-card-desc" style="margin-top:2px">记录每次同步的数据源、结果与错误信息</p>
-          </div>
-          <span class="badge badge-neutral">共 ${state.syncLogs.length} 条</span>
-        </div>
-        <div class="log-table-wrap">
-          <table class="log-table">
-            <thead>
-              <tr>
-                <th>开始时间</th>
-                <th>数据源</th>
-                <th>结果</th>
-                <th>耗时</th>
-                <th>状态</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${
-                state.syncLogs.length
-                  ? state.syncLogs
-                      .slice(0, 20)
-                      .map((log) => {
-                        const startedAt = pick(log, "startedAt", "started_at");
-                        const finishedAt = pick(log, "finishedAt", "finished_at");
-                        let sources = pick(log, "sources") || {};
-                        if (typeof sources === "string") {
-                          try {
-                            sources = JSON.parse(sources);
-                          } catch (_) {
-                            sources = {};
-                          }
-                        }
-                        const sourceText =
-                          sources && typeof sources === "object" && !Array.isArray(sources)
-                            ? Object.keys(sources)
-                                .filter((key) => sources[key])
-                                .map((key) => ({ jw: "教务", zhiyun: "智云", courses: "学在浙大" }[key] || key))
-                                .join(" / ")
-                            : String(sources || "");
-                        let duration = "—";
-                        if (startedAt && finishedAt) {
-                          const seconds = Math.max(0, Math.round((new Date(finishedAt).getTime() - new Date(startedAt).getTime()) / 1000));
-                          duration = `${seconds}s`;
-                        }
-                        const status = String(pick(log, "status") || "");
-                        return `
-                        <tr>
-                          <td data-label="开始时间" class="mono" style="white-space:nowrap;color:var(--ink-muted)">${esc(fmtDateTime(startedAt))}</td>
-                          <td data-label="数据源" style="font-weight:600;white-space:nowrap">${esc(sourceText || "—")}</td>
-                          <td data-label="结果" class="log-cell-summary">${esc(pick(log, "summary") || pick(log, "error") || "—")}</td>
-                          <td data-label="耗时" class="mono" style="color:var(--ink-muted)">${esc(duration)}</td>
-                          <td data-label="状态"><span class="badge ${
-                            status === "success" ? "badge-emerald" : status === "running" ? "badge-blue" : status === "partial" ? "badge-amber" : "badge-rose"
-                          }">${esc(
-                            { success: "成功", running: "进行中", partial: "部分成功", failed: "失败", challenge_required: "需验证码" }[status] || status || "—"
-                          )}</span></td>
-                        </tr>`;
-                      })
-                      .join("")
-                  : `<tr><td colspan="5" style="text-align:center;color:var(--ink-muted);padding:24px">还没有同步记录</td></tr>`
-              }
-            </tbody>
-          </table>
-        </div>
-      </div>`;
-  };
-
-  const renderSettingsModels = () => {
-    const models = state.models;
-    const form = currentModelForm();
-    const isCreating = state.editingModelId === "__new__";
-    const bindings = state.bindings || {};
-    const visionModels = models.filter((model) => model.supportsVision);
-
-    const editor = form
-      ? `<div class="model-editor-box">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px">
-            <strong style="font-size:13px">${isCreating ? "新增模型配置" : `编辑模型：${esc(form.name || form.model || "")}`}</strong>
-            ${!isCreating ? `<button type="button" class="btn btn-ghost btn-xs danger-text" data-delete-model>删除此模型</button>` : ""}
-          </div>
-
-          <div class="field-group">
-            <div class="field-label">接口协议</div>
-            <div class="pill-tabs" style="width:fit-content">
-              <button type="button" class="pill-tab ${form.protocol === "openai" || !form.protocol ? "is-active" : ""}" data-model-protocol="openai">OpenAI 协议 (/v1/chat/completions)</button>
-              <button type="button" class="pill-tab ${form.protocol === "anthropic" ? "is-active" : ""}" data-model-protocol="anthropic">Anthropic 协议 (/v1/messages)</button>
-            </div>
-            <div class="field-hint">${
-              form.protocol === "anthropic"
-                ? "适用于 Claude 官方与所有兼容 Anthropic Messages 协议的服务。"
-                : "适用于 DeepSeek、OpenAI、通义千问、OpenRouter、本地 Ollama 等 OpenAI 兼容接口。"
-            }</div>
-          </div>
-
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
-            <div class="field-group">
-              <label class="field-label" for="set-model-name">自定义名称</label>
-              <input id="set-model-name" class="input" placeholder="如 日常问答 / 精讲笔记" value="${esc(form.name || "")}" />
-            </div>
-            <div class="field-group">
-              <label class="field-label" for="set-model">Model ID</label>
-              <input id="set-model" class="input mono" placeholder="${
-                form.protocol === "anthropic" ? "claude-sonnet-4-5" : "deepseek-chat / gpt-4o"
-              }" value="${esc(form.model || "")}" />
-            </div>
-          </div>
-
-          <div class="field-group">
-            <label class="field-label" for="set-base-url">Base URL</label>
-            <input id="set-base-url" class="input mono" placeholder="${
-              form.protocol === "anthropic" ? "https://api.anthropic.com" : "https://api.openai.com/v1"
-            }" value="${esc(form.baseUrl || "")}" />
-          </div>
-
-          <div class="field-group">
-            <label class="field-label" for="set-api-key">API Key</label>
-            <input id="set-api-key" type="password" class="input mono" placeholder="${
-              form.hasApiKey ? `已保存：${esc(form.apiKeyPreview || "••••••••")}，留空则保持不变` : "仅保存在本机 SQLite"
-            }" autocomplete="off" value="${esc(form.apiKey || "")}" />
-          </div>
-
-          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px">
-            <div class="field-group">
-              <label class="field-label" for="set-max-tokens">Max Tokens</label>
-              <input id="set-max-tokens" class="input mono" type="number" min="256" max="200000" value="${esc(String(form.maxTokens || 4096))}" />
-            </div>
-            <div class="field-group">
-              <label class="field-label" for="set-temperature">Temperature</label>
-              <input id="set-temperature" class="input mono" type="number" step="0.1" min="0" max="2" placeholder="默认" value="${
-                form.temperature === null || form.temperature === undefined ? "" : esc(String(form.temperature))
-              }" />
-            </div>
-            <div class="field-group">
-              <label class="field-label" for="set-timeout">超时 (ms)</label>
-              <input id="set-timeout" class="input mono" type="number" min="5000" max="600000" value="${esc(String(form.timeoutMs || 90000))}" />
-            </div>
-          </div>
-
-          <label class="source-check-row" style="margin-bottom:10px">
-            <input type="checkbox" id="set-model-vision" ${form.supportsVision ? "checked" : ""} />
-            支持视觉读图（用于扫描页与板书公式解析）
-          </label>
-
-          <div class="toolbar-group">
-            <button type="button" class="btn btn-primary btn-sm" data-save-model>${isCreating ? "保存并添加到列表" : "保存修改"}</button>
-            <button type="button" class="btn btn-secondary btn-sm" data-test-model>测试连通性</button>
-            ${isCreating ? `<button type="button" class="btn btn-ghost btn-sm" data-cancel-model>取消</button>` : ""}
-          </div>
-          ${
-            state.modelDraftTest
-              ? `<div style="margin-top:8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                  <span class="badge ${state.modelDraftTest.ok ? "badge-emerald" : "badge-rose"}">${
-                    state.modelDraftTest.ok
-                      ? `连通成功 · ${esc(state.modelDraftTest.model || form.model || "")} · ${esc(String(state.modelDraftTest.latencyMs || "?"))}ms`
-                      : `测试失败：${esc(state.modelDraftTest.error || "未知错误")}`
-                  }</span>
-                  ${
-                    isCreating && state.modelDraftTest.ok
-                      ? `<span style="font-size:12px;color:var(--ink-muted)">表单内容已保留，可直接点击「保存并添加到列表」。</span>`
-                      : ""
-                  }
-                </div>`
-              : ""
-          }
-        </div>`
-      : `<div class="empty-state">
-          <span class="empty-icon">${ICONS.sparkles}</span>
-          <strong>还没有配置模型</strong>
-          <span>添加一个 OpenAI 或 Anthropic 协议的模型，才能生成对齐笔记与复习问答。</span>
-          <button type="button" class="btn btn-primary btn-sm" data-add-model>+ 添加模型</button>
-        </div>`;
-
-    return `
-      <div class="settings-grid">
-        <div class="card settings-card">
-          <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px">
-            <div>
-              <h3 class="settings-card-title">模型列表（可添加多个）</h3>
-              <p class="settings-card-desc">仅支持两种标准协议：<strong>OpenAI 协议</strong>与 <strong>Anthropic 协议</strong>。所有 Key 只保存在本机。</p>
-            </div>
-            <button type="button" class="btn btn-primary btn-xs" data-add-model style="flex-shrink:0">+ 添加模型</button>
-          </div>
-
-          <div class="model-provider-list">
-            ${
-              models.length
-                ? models
-                    .map(
-                      (model) => `
-              <button type="button" class="model-provider-item ${
-                state.editingModelId === model.id || (!state.editingModelId && currentModelForm() === model) ? "is-active" : ""
-              }" data-select-model="${esc(model.id)}">
-                <div class="model-provider-main">
-                  <div class="model-provider-title">
-                    <span>${esc(model.name || model.model)}</span>
-                    <span class="badge ${model.protocol === "anthropic" ? "badge-amber" : "badge-blue"}">${protocolLabel(model.protocol)}</span>
-                    ${model.supportsVision ? '<span class="badge badge-emerald">视觉</span>' : ""}
-                    ${model.enabled === false ? '<span class="badge badge-neutral">已停用</span>' : ""}
-                  </div>
-                  <div class="model-provider-meta mono">${esc(model.model)} · ${esc(model.baseUrl)}</div>
-                </div>
-                <span class="model-provider-status">${esc(
-                  model.lastStatus || (model.hasApiKey ? "已保存 Key" : "未填写 Key")
-                )}</span>
-              </button>`
-                    )
-                    .join("")
-                : `<div class="timetable-empty-note">还没有模型。点击右上角「+ 添加模型」。</div>`
-            }
-          </div>
-
-          ${editor}
-        </div>
-
-        <div class="card settings-card">
-          <h3 class="settings-card-title">按场景绑定模型</h3>
-          <p class="settings-card-desc">从左侧已添加的模型中选择；不同场景可以混用两种协议。当前共 ${models.length} 个模型。</p>
-
-          <div class="field-group">
-            <label class="field-label" for="bind-align">PPT × ASR 对齐与作业提取</label>
-            <select id="bind-align" class="select mono" data-bind-role="align" ${models.length ? "" : "disabled"}>
-              ${models
-                .map((model) => `<option value="${esc(model.id)}" ${bindings.align === model.id ? "selected" : ""}>${esc(modelOptionLabel(model))}</option>`)
-                .join("")}
-            </select>
-          </div>
-
-          <div class="field-group">
-            <label class="field-label" for="bind-copilot">AI 复习私教</label>
-            <select id="bind-copilot" class="select mono" data-bind-role="copilot" ${models.length ? "" : "disabled"}>
-              ${models
-                .map((model) => `<option value="${esc(model.id)}" ${bindings.copilot === model.id ? "selected" : ""}>${esc(modelOptionLabel(model))}</option>`)
-                .join("")}
-            </select>
-          </div>
-
-          <div class="field-group">
-            <label class="field-label" for="bind-vision">视觉读图（可选）</label>
-            <select id="bind-vision" class="select mono" data-bind-role="vision" ${models.length ? "" : "disabled"}>
-              <option value="" ${!bindings.vision ? "selected" : ""}>仅使用本地 OCR（不调用视觉模型）</option>
-              ${(visionModels.length ? visionModels : models)
-                .map((model) => `<option value="${esc(model.id)}" ${bindings.vision === model.id ? "selected" : ""}>${esc(modelOptionLabel(model))}</option>`)
-                .join("")}
-            </select>
-            <div class="field-hint">${
-              visionModels.length ? `左侧已勾选「支持视觉读图」的模型有 ${visionModels.length} 个。` : "暂无勾选「支持视觉读图」的模型。"
-            }</div>
-          </div>
-        </div>
-      </div>
-
-      <div class="card settings-card">
-        <h3 class="settings-card-title">可插拔解析器</h3>
-        <p class="settings-card-desc">控制本机如何解析 PPTX、PDF、ASR 字幕与扫描件。启用/停用会立即保存。</p>
-        <div>
-          ${
-            state.parsers.length
-              ? state.parsers
-                  .map(
-                    (parser) => `
-            <div class="setting-row">
-              <div>
-                <div class="setting-row-title">${esc(parser.name || parser.id)} <span class="badge badge-neutral mono">${esc(parser.type || "")}</span></div>
-                <div class="setting-row-sub">优先级 ${esc(String(parser.priority || 100))} · 扩展名 ${esc(asArray(parser.extensions).join(" ") || "—")}</div>
-              </div>
-              <label class="switch">
-                <input type="checkbox" data-toggle-parser="${esc(parser.id)}" ${parser.enabled ? "checked" : ""} />
-                <span class="switch-track"></span>
-              </label>
-            </div>
-            ${
-              parser.type === "http-webhook"
-                ? `<div class="field-group" style="padding:0 0 10px">
-                    <label class="field-label" for="parser-url-${esc(parser.id)}">Webhook Endpoint URL</label>
-                    <div style="display:flex;gap:8px">
-                      <input id="parser-url-${esc(parser.id)}" class="input mono" data-parser-url="${esc(parser.id)}" placeholder="http://127.0.0.1:8080/parse" value="${esc(
-                        (parser.config && parser.config.url) || ""
-                      )}" />
-                      <button type="button" class="btn btn-secondary btn-sm" data-save-parser="${esc(parser.id)}">保存</button>
-                    </div>
-                  </div>`
-                : ""
-            }`
-                  )
-                  .join("")
-              : `<div class="timetable-empty-note">解析器列表为空，服务端将使用内置默认配置。</div>`
-          }
-        </div>
-      </div>`;
-  };
-
-  const renderSettingsStorage = () => {
-    const settings = state.settings;
-    const stats = state.indexStats || {};
-    return `
-      <div class="settings-grid">
-        <div class="card settings-card">
-          <h3 class="settings-card-title">界面主题与导出</h3>
-          <p class="settings-card-desc">主题只影响本机浏览器显示，不会改变导出的 Markdown 内容。</p>
-
-          <div class="field-group">
-            <div class="field-label">界面主题</div>
-            <div class="theme-switcher" role="group" aria-label="主题切换">
-              ${[
-                { value: "light", label: "浅色" },
-                { value: "eyecare", label: "护眼" },
-                { value: "dark", label: "暗黑" }
-              ]
-                .map(
-                  (theme) =>
-                    `<button type="button" class="theme-btn ${state.theme === theme.value ? "is-active" : ""}" data-theme-value="${theme.value}">${theme.label}</button>`
-                )
-                .join("")}
-            </div>
-          </div>
-
-          <div class="field-group">
-            <label class="field-label" for="set-obsidian-dir">Obsidian Vault 目录</label>
-            <input id="set-obsidian-dir" class="input mono" placeholder="/Users/you/Documents/Obsidian/Study-Vault" value="${esc(
-              settings.obsidianDir || ""
-            )}" />
-            <div class="field-hint">上方灰字仅为示例路径；请填入你本机实际的 Obsidian 仓库绝对路径。</div>
-          </div>
-
-          <div class="toolbar-group">
-            <button id="export-obsidian-btn" type="button" class="btn btn-primary btn-sm" data-export-obsidian ${
-              String(settings.obsidianDir || "").trim() ? "" : "disabled"
-            }>${ICONS.download} 立即导出到 Obsidian Vault</button>
-            <button type="button" class="btn btn-secondary btn-sm" data-save-storage>保存设置</button>
-          </div>
-        </div>
-
-        <div class="card settings-card">
-          <h3 class="settings-card-title">本地索引与数据</h3>
-          <p class="settings-card-desc">所有课程数据、课件原件与索引都保存在本机 data/ 目录。</p>
-          <dl class="drawer-kv" style="grid-template-columns:110px 1fr;font-size:13px">
-            <dt>课程</dt><dd>${state.courses.length}</dd>
-            <dt>课次</dt><dd>${allLessons().length}</dd>
-            <dt>作业</dt><dd>${state.assignments.length}</dd>
-            <dt>索引文档</dt><dd>${esc(String(stats.totalDocs ?? stats.documents ?? stats.docs ?? stats.total ?? 0))}</dd>
-            <dt>索引片段</dt><dd>${esc(String((Number(stats.slides) || 0) + (Number(stats.asrChunks) || 0) || stats.chunks || stats.passages || 0))}</dd>
-          </dl>
-
-          <div class="field-group" style="border-top:1px solid var(--border-subtle);padding-top:12px">
-            <label class="field-label" for="export-course-select">导出单门课 Markdown 汇总</label>
-            <select id="export-course-select" class="select">
-              ${state.courses
-                .map((course) => `<option value="${esc(course.id)}">${esc(course.name)}</option>`)
-                .join("") || '<option value="">暂无课程</option>'}
-            </select>
-          </div>
-          <button type="button" class="btn btn-primary btn-sm" data-export-course-md ${state.courses.length ? "" : "disabled"}>
-            ${ICONS.download} 导出该课程 Markdown
-          </button>
-
-          <div style="border-top:1px solid var(--border-subtle);padding-top:12px;margin-top:12px" class="toolbar-group">
-            <button type="button" class="btn btn-secondary btn-sm" data-demo-seed>加载虚构示例</button>
-            <button type="button" class="btn btn-ghost btn-sm danger-text" data-demo-clear>清除演示数据</button>
-          </div>
-        </div>
-      </div>`;
-  };
-
-  const renderSettings = () => {
-    const tabs = [
-      { id: "account", label: "浙大账号与同步" },
-      { id: "storage", label: "本地存储与导出" }
-    ];
-    let body = "";
-    if (state.settingsTab === "account") body = renderSettingsAccount();
-    else body = renderSettingsStorage();
-
-    return `
-      <div class="page-header">
-        <div>
-          <h1 class="page-title">同步中心与设置</h1>
-          <p class="page-subtitle">管理浙大账号、同步与本地存储。所有凭证只保存在本机。</p>
-        </div>
-      </div>
-      <div class="underline-tabs">
-        ${tabs
-          .map(
-            (tab) =>
-              `<button type="button" class="underline-tab ${state.settingsTab === tab.id ? "is-active" : ""}" data-settings-tab="${tab.id}">${tab.label}</button>`
-          )
-          .join("")}
-      </div>
-      ${body}`;
   };
 
   /* ========================================================================
@@ -4522,8 +4689,7 @@
       } else if (route === "lesson" && parts[1]) {
         await openLessonStudio(parts[1], parts[2] || "");
       } else if (route === "settings") {
-        navigateTo("timetable");
-        openSettingsModal();
+        await navigateTo("settings", { settingsTab: parts[1] });
       } else if (route === "timetable" || route === "schedule") {
         navigateTo("timetable");
       } else if (route === "courses") {
@@ -4724,17 +4890,18 @@
   };
 
   const scheduleSummary = (schedule) => {
-    const list = validSchedule(schedule);
+    const list = asArray(schedule);
     if (!list.length) return "无固定排课";
-    return list
+    const lines = list
       .map((slot) => {
         const day = Number(pick(slot, "dayOfWeek", "day_of_week"));
-        const start = Number(pick(slot, "startPeriod", "start_period"));
-        const end = Number(pick(slot, "endPeriod", "end_period")) || start;
+        const periods = slotPeriodValues(slot);
+        if (!periods || !(day >= 1 && day <= 7)) return "";
         const room = String(pick(slot, "room") || "").trim();
-        return `${WEEKDAY_LABELS[day] || `周${day}`} ${start}-${end} 节 · ${slotWeeksText(slot)}${room ? ` · ${room}` : ""}`;
+        return `${WEEKDAY_LABELS[day] || `周${day}`} ${periods.start}-${periods.end} 节 · ${slotWeeksText(slot)}${room ? ` · ${room}` : ""}`;
       })
-      .join("；");
+      .filter(Boolean);
+    return lines.length ? lines.join("；") : "无固定排课";
   };
 
   const effectiveScheduleFor = (course) => courseSchedule(course);
@@ -4785,26 +4952,27 @@
     const savedAccount = Boolean(state.vault && state.vault.configured);
     const mode = state.timetable.mode === "advanced" && advancedAvailable ? "advanced" : "fast";
     return `<div class="tlt-page">
-      <section class="tlt-hero">
-        <span class="tlt-kicker">首次使用 · 单页完成</span>
-        <h1>导入、校准，再确认固定。</h1>
-        <p>登录研究生教务，拉取并校准后先进入确认页；确认并固定后才写入主课表。</p>
-        <ul class="tlt-points">
-          <li>${ICONS.check}单页完成导入</li>
-          <li>${ICONS.check}高级模式免填 API Key</li>
-          <li>${ICONS.check}课表与课程资料解耦</li>
-        </ul>
-      </section>
-      <section class="tlt-import-card card">
+      <div class="tlt-onboard">
         ${
-          state.timetable.importing
-            ? renderTimetableProgress()
-            : state.timetable.preview
-              ? renderTimetableConfirm(false)
-              : renderTimetableImportForm(mode, advancedAvailable, savedAccount)
+          state.timetable.preview || state.timetable.importing
+            ? ""
+            : `<header class="tlt-onboard-head">
+          <span class="tlt-kicker">首次使用 · 一次连接</span>
+          <h1>连接研究生教务，生成我的课表</h1>
+          <p>研究生教务 yjsy 是唯一课表数据源。拉取后先进入确认页核对，确认并固定后才写入本地课表。</p>
+        </header>`
         }
-      </section>
-      <p class="tlt-foot">${ICONS.shield}账号凭据只加密保存在本机 · 课表写入本地 SQLite</p>
+        <section class="tlt-import-card card ${state.timetable.importing ? "" : state.timetable.preview ? "is-confirm" : ""}">
+          ${
+            state.timetable.importing
+              ? renderTimetableProgress()
+              : state.timetable.preview
+                ? renderTimetableConfirm(false)
+                : renderTimetableImportForm(mode, advancedAvailable, savedAccount)
+          }
+        </section>
+        <p class="tlt-foot">${ICONS.shield}账号凭据只加密保存在本机 · 课表写入本地 SQLite</p>
+      </div>
     </div>`;
   };
 
@@ -4813,10 +4981,17 @@
     return `<div class="tlt-import-head">
         <div>
           <span class="tlt-kicker">研究生教务 · yjsy</span>
-          <h2>导入研究生课表</h2>
-          <p>使用浙大统一身份认证登录；课表、官方周历与备注会写入本机。</p>
+          <h2>登录并拉取课表</h2>
+          <p>使用浙大统一身份认证登录；课表、官方周历与备注只写入本机。</p>
         </div>
         <span class="tlt-secure">${ICONS.shield}本地加密存储</span>
+      </div>
+      <div class="tlt-stepper" aria-label="导入步骤">
+        <span class="tlt-stepper-item is-active"><span class="tlt-stepper-num">1</span>登录教务</span>
+        <span class="tlt-stepper-sep"></span>
+        <span class="tlt-stepper-item"><span class="tlt-stepper-num">2</span>拉取与校准</span>
+        <span class="tlt-stepper-sep"></span>
+        <span class="tlt-stepper-item"><span class="tlt-stepper-num">3</span>确认并固定</span>
       </div>
       <form id="tt-import-form" class="tlt-form" novalidate>
         ${
@@ -4844,11 +5019,17 @@
               <span class="tlt-mode-foot">${ICONS.check}不解析 bz 备注</span>
             </button>
             <button type="button" class="tlt-mode ${mode === "advanced" ? "is-selected" : ""}" data-tt-import-mode="advanced" aria-pressed="${mode === "advanced"}" ${advancedAvailable ? "" : "disabled"}>
-              <span class="tlt-mode-head"><span class="tlt-radio"></span><b>高级模式</b><span class="badge ${advancedAvailable ? "badge-emerald" : "badge-neutral"}">${advancedAvailable ? "内置 AI" : "模型未配置"}</span></span>
+              <span class="tlt-mode-head"><span class="tlt-radio"></span><b>高级模式</b><span class="badge ${advancedAvailable ? "badge-emerald" : "badge-neutral"}">${advancedAvailable ? "模型已就绪" : "需配置模型"}</span></span>
               <span class="tlt-mode-desc">在结构化结果上，用内置模型对照官方周历校准教务 <code>bz</code> 备注：顺延、双周与教室变更（备注文本会发送给当前模型）。</span>
-              <span class="tlt-mode-foot">${ICONS.check}${advancedAvailable ? "无需填写 API Key" : "可在设置中配置自定义模型覆盖"}</span>
+              <span class="tlt-mode-foot">${ICONS.check}${advancedAvailable ? "无需填写 API Key" : "可先配置模型，或稍后用快速模式导入"}</span>
             </button>
           </div>
+        </div>
+        <div class="tlt-model-callout ${advancedAvailable ? "is-ready" : ""}">
+          <div class="tlt-model-callout-text">
+            ${advancedAvailable ? `${ICONS.check}<b>已配置模型</b><small>高级模式可对照官方周历校准教务备注。</small>` : `${ICONS.info}<b>未配置模型</b><small>不配置也可以导入，只是只能用快速模式（纯结构化）。模型是可选的。</small>`}
+          </div>
+          <button type="button" class="btn btn-secondary btn-sm" data-model-setup>${advancedAvailable ? "调整模型" : "配置模型（可选）"}</button>
         </div>
         ${
           state.timetable.error
@@ -4858,6 +5039,79 @@
         <button type="submit" class="btn btn-primary tlt-submit" ${state.timetable.importing ? "disabled" : ""}>${ICONS.sparkles}拉取并生成确认稿 ${ICONS.arrowRight}</button>
         <p class="tlt-form-note">${ICONS.shield}预计 20 秒 · 课表写入本地 SQLite · 不读取你的其他教务数据</p>
       </form>`;
+  };
+
+  const openModelSetupModal = () => {
+    const cfg = timetableConfig();
+    const custom = cfg.custom || {};
+    const active = cfg.activeModel || null;
+    openModal(`<div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h2 class="modal-title">配置课表模型（可选）</h2>
+          <p class="modal-subtitle">模型只用于高级模式的教务备注校准。不配置也能用快速模式导入；密钥只保存在本机。</p>
+        </div>
+        <button type="button" class="icon-btn" data-close-modal aria-label="关闭">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="tlt-model-custom" id="ms-custom">
+          <div class="tlt-field">
+            <div class="tlt-field-head"><span class="tlt-label">Base URL</span></div>
+            <input id="ms-base" class="input mono" type="url" placeholder="https://api.example.com/v1" value="${esc(custom.baseUrl || "")}" />
+          </div>
+          <div class="tlt-field">
+            <div class="tlt-field-head"><span class="tlt-label">模型标识</span></div>
+            <input id="ms-model" class="input mono" placeholder="例如 deepseek-chat" value="${esc(custom.model || "")}" />
+          </div>
+          <div class="tlt-field">
+            <div class="tlt-field-head"><span class="tlt-label">API Key</span><span class="tlt-hint">${custom.hasApiKey ? "已保存，留空保持不变" : "仅保存在本机"}</span></div>
+            <input id="ms-key" class="input mono" type="password" placeholder="${custom.hasApiKey ? "已保存，留空保持不变" : "sk-…"}" value="" />
+          </div>
+          <div class="tlt-field">
+            <div class="tlt-field-head"><span class="tlt-label">协议</span></div>
+            <select id="ms-protocol" class="input">
+              <option value="openai" ${custom.protocol !== "anthropic" ? "selected" : ""}>OpenAI 兼容</option>
+              <option value="anthropic" ${custom.protocol === "anthropic" ? "selected" : ""}>Anthropic</option>
+            </select>
+          </div>
+        </div>
+        <p class="tlt-model-status">${ICONS.sparkles}当前生效：${active ? esc(`${active.source === "custom" ? "自定义" : "服务端预置"} · ${active.name || active.model || ""}`) : "未配置（只能用快速模式）"}</p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-close-modal>稍后再说</button>
+        <button type="button" class="btn btn-primary" data-model-setup-save>保存并使用</button>
+      </div>
+    </div>`);
+  };
+
+  const saveModelSetup = async () => {
+    const value = (id) => {
+      const el = document.getElementById(id);
+      return el ? el.value : "";
+    };
+    const baseUrl = value("ms-base").trim();
+    const model = value("ms-model").trim();
+    const apiKey = value("ms-key");
+    const protocol = value("ms-protocol") || "openai";
+    if (!baseUrl || !model) {
+      toast("请填写 Base URL 与模型标识", "warn");
+      return;
+    }
+    try {
+      const data = await api("/api/timetable/model", {
+        method: "PUT",
+        body: { mode: "custom", baseUrl, model, protocol, apiKey, name: model }
+      });
+      state.timetable.config = data.timetable || state.timetable.config;
+    } catch (err) {
+      toast(err.message, "error");
+      return;
+    }
+    closeModal(false);
+    await loadBootstrap();
+    state.timetable.mode = timetableConfig().advancedAvailable ? "advanced" : "fast";
+    renderAll({ keepScroll: true });
+    toast(timetableConfig().advancedAvailable ? "模型已保存，可以使用高级模式" : "模型已保存", "success");
   };
 
   const timetableSteps = (mode) => [
@@ -4926,8 +5180,28 @@
       if (w === currentTimetableWeek()) classes.push("is-current");
       if (w === week) classes.push("is-active");
       const weekDate = weekDates(w);
-      dots.push(`<button type="button" class="${classes.join(" ")}" data-tt-week="${w}" aria-label="第 ${w} 周" aria-pressed="${w === week}" title="第 ${w} 周${weekDate ? ` · ${dateLabel(weekDate[0])} – ${dateLabel(weekDate[6])}` : ""}${has ? " · 有课" : " · 无课"}">${w}</button>`);
+      dots.push(`<button type="button" class="${classes.join(" ")}" data-tt-week="${w}" aria-label="第 ${w} 周" aria-pressed="${w === week}" title="第 ${w} 周${weekDate ? ` · ${dateLabel(weekDate[0])} – ${dateLabel(weekDate[6])}` : ""}${has ? " · 有课" : " · 无课"}"><span class="tlt-week-dot-num">${w}</span></button>`);
     }
+
+    const weekCourses = timetableCourses().filter((course) => {
+      const schedule = effectiveScheduleFor(course);
+      return schedule.some((slot) => slotMatchesWeek(slot, week));
+    });
+    const weekPeriods = weekCourses.reduce((sum, course) => {
+      const schedule = effectiveScheduleFor(course).filter((slot) => slotMatchesWeek(slot, week));
+      return sum + schedule.reduce((acc, slot) => {
+        const start = clamp(Number(pick(slot, "startPeriod", "start_period")) || 1, 1, 14);
+        const end = clamp(Number(pick(slot, "endPeriod", "end_period")) || start, start, 14);
+        return acc + (end - start + 1);
+      }, 0);
+    }, 0);
+    const railCourses = timetableCourses()
+      .slice(0, 6)
+      .map(
+        (course) =>
+          `<button type="button" class="rail-course" data-open-course="${esc(course.id)}"><span class="rail-course-dot" style="background:${esc(course.color || "#7170ff")}"></span><span>${esc(course.name || "")}</span></button>`
+      )
+      .join("");
 
     return `<div class="tlt-page">
       <section class="tlt-summary">
@@ -4946,29 +5220,51 @@
         </div>
         <div class="tlt-actions">
           <button type="button" class="btn btn-secondary btn-sm" data-tt-export>${ICONS.download}导出 .ics</button>
-          <button type="button" class="btn btn-soft btn-sm" data-tt-reimport>${ICONS.refresh}重新导入 / 切换模式</button>
+          <button type="button" class="btn btn-soft btn-sm" data-tt-reimport>${ICONS.refresh}重新导入</button>
         </div>
       </section>
 
-      <section class="tlt-card card">
-        <div class="tlt-weekbar">
-          <div class="tlt-weekhead">
-            <span class="tlt-weeklabel">第 <b>${week}</b> 周</span>
-            <span class="tlt-weekdates">${dates ? `${dates[0].getFullYear()}.${dateLabel(dates[0])} – ${dateLabel(dates[6])}` : "官方周历未获取"}</span>
-            ${week === currentTimetableWeek() ? '<span class="tlt-weekflag">本周</span>' : ""}
-            <span class="tlt-spacer"></span>
-            ${week !== currentTimetableWeek() ? `<button type="button" class="btn btn-secondary btn-xs" data-tt-week-today>${ICONS.refresh}回到本周</button>` : ""}
+      <div class="tlt-workspace">
+        <div class="tlt-main">
+          <section class="tlt-card card">
+            <div class="tlt-weekbar">
+              <div class="tlt-weekhead">
+                <span class="tlt-weeklabel">第 <b>${week}</b> 周</span>
+                <span class="tlt-weekdates">${dates ? `${dates[0].getFullYear()}.${dateLabel(dates[0])} – ${dateLabel(dates[6])}` : "官方周历未获取"}</span>
+                ${week === currentTimetableWeek() ? '<span class="tlt-weekflag">本周</span>' : ""}
+                <span class="tlt-spacer"></span>
+                ${week !== currentTimetableWeek() ? `<button type="button" class="btn btn-secondary btn-xs" data-tt-week-today>${ICONS.refresh}回到本周</button>` : ""}
+              </div>
+              <div class="tlt-weeks" role="group" aria-label="切换教学周">${dots.join("")}</div>
+            </div>
+            <div class="tlt-mobile-hint">${ICONS.info}左右滑动查看整周 · 点击课程块进入「课程资料」</div>
+            ${renderTimetableBoard(week, dates)}
+            <div class="tlt-toolbar">
+              <span class="tlt-legend"><i></i>课程块</span>
+              <span>${ICONS.clock}${esc(engLabel)} · 以教务与学院公告为准</span>
+              <span class="tlt-toolbar-hint">点击课程块进入「课程资料」</span>
+            </div>
+          </section>
+        </div>
+
+        <aside class="tlt-rail" aria-label="课表概览">
+          <div class="rail-card">
+            <div class="rail-card-head"><span>本周概览</span><span>W${week}</span></div>
+            <div class="rail-stat"><span>上课课程</span><b>${weekCourses.length}</b></div>
+            <div class="rail-stat"><span>本周节次</span><b>${weekPeriods}</b></div>
+            <div class="rail-stat"><span>教学周</span><b>${week} / ${info.totalWeeks}</b></div>
           </div>
-          <div class="tlt-weeks" role="group" aria-label="切换教学周">${dots.join("")}</div>
-        </div>
-        <div class="tlt-mobile-hint">${ICONS.info}左右滑动查看整周 · 点击课程块进入「课程资料」</div>
-        ${renderTimetableBoard(week, dates)}
-        <div class="tlt-toolbar">
-          <span class="tlt-legend"><i></i>课程块</span>
-          <span>点击课程块进入「课程资料」查看讲次与 PPT × ASR 工作台</span>
-          <span class="tlt-toolbar-hint">${ICONS.clock}1–14 节 · 作息时间以教务与学院公告为准</span>
-        </div>
-      </section>
+          <div class="rail-card">
+            <div class="rail-card-head"><span>课程</span><span>${timetableCourses().length}</span></div>
+            ${railCourses || '<p class="rail-note">本学期还没有课程。</p>'}
+          </div>
+          <div class="rail-card">
+            <div class="rail-card-head"><span>课程资料</span>${ICONS.book}</div>
+            <p class="rail-note">智云课堂的逐页 PPT 与带时间戳的原始 ASR 已按课次归档。</p>
+            <button type="button" class="rail-action" data-nav="courses">打开课程资料 ${ICONS.arrowRight}</button>
+          </div>
+        </aside>
+      </div>
 
       ${renderTimetableOffgrid()}
       <footer class="tlt-foot">${ICONS.shield}课表来自研究生教务系统，写入本机 SQLite · 仅本机保存</footer>
@@ -5178,6 +5474,7 @@
       state.timetable.progress.pct = 100;
       state.timetable.preview = data;
       state.timetable.confirming = false;
+      state.timetable.confirmWeek = null;
       state.timetable.confirmSelections = new Set(
         asArray(data.courses)
           .filter((course) => pick(course, "calibration") && pick(pick(course, "calibration"), "changed"))
@@ -5207,6 +5504,7 @@
     state.timetable.error = "";
     state.timetable.preview = null;
     state.timetable.confirmSelections = new Set();
+    state.timetable.confirmWeek = null;
     state.timetable.confirming = false;
     state.timetable.mode = data.mode === "fast" ? "fast" : "advanced";
     state.timetable.week = null;
@@ -5234,6 +5532,200 @@
     if (data.warning) toast(data.warning, "warn");
   };
 
+  /* ========================================================================
+     导入结果确认：直接看「最终课表」网格，逐门勾选是否采用校准
+     ======================================================================== */
+
+  const timetableConfirmTerm = () => {
+    const preview = state.timetable.preview || {};
+    const calendarTerm = pick(preview, "calendarTerm") || {};
+    const fallback = termInfo();
+    const start = parseIsoDate(calendarTerm.startDate) || fallback.start;
+    let monday = null;
+    if (start) {
+      const offset = (start.getDay() + 6) % 7;
+      monday = new Date(start.getFullYear(), start.getMonth(), start.getDate() - offset);
+    }
+    return {
+      monday,
+      totalWeeks: clamp(Number(calendarTerm.totalWeeks) || fallback.totalWeeks, 1, 30)
+    };
+  };
+
+  const confirmWeekDates = (week) => {
+    const info = timetableConfirmTerm();
+    if (!info.monday) return null;
+    const monday = new Date(info.monday.getFullYear(), info.monday.getMonth(), info.monday.getDate());
+    monday.setDate(monday.getDate() + (week - 1) * 7);
+    const days = [];
+    for (let i = 0; i < 7; i += 1) {
+      days.push(new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + i));
+    }
+    return days;
+  };
+
+  const confirmSlotKey = (slot) => {
+    const day = Number(pick(slot, "dayOfWeek", "day_of_week"));
+    const start = Number(pick(slot, "startPeriod", "start_period"));
+    const end = Number(pick(slot, "endPeriod", "end_period")) || start;
+    const room = String(pick(slot, "room") || "").trim();
+    return `${day}-${start}-${end}-${room}`;
+  };
+
+  const confirmSlotMatchesWeek = (slot, week) => {
+    const weeks = asArray(pick(slot, "weeks"))
+      .map((item) => Number(item))
+      .filter((item) => Number.isInteger(item) && item > 0);
+    if (weeks.length) return weeks.includes(week);
+    const oddEven = String(pick(slot, "oddEven", "odd_even") || "").trim();
+    if (oddEven === "单周") return week % 2 === 1;
+    if (oddEven === "双周") return week % 2 === 0;
+    return true;
+  };
+
+  const confirmCourseSchedule = (course) => {
+    const changed = Boolean(pick(pick(course, "calibration"), "changed"));
+    const adopted = changed ? state.timetable.confirmSelections.has(String(course.id)) : true;
+    return {
+      changed,
+      adopted,
+      raw: validSchedule(course.rawSchedule),
+      schedule: adopted ? validSchedule(course.calibratedSchedule) : validSchedule(course.rawSchedule)
+    };
+  };
+
+  const confirmDiffWeeks = (course) => {
+    const total = timetableConfirmTerm().totalWeeks;
+    const raw = validSchedule(course.rawSchedule);
+    const calibrated = validSchedule(course.calibratedSchedule);
+    const list = [];
+    for (let week = 1; week <= total; week += 1) {
+      const rawKeys = new Set(raw.filter((slot) => confirmSlotMatchesWeek(slot, week)).map(confirmSlotKey));
+      const calibratedKeys = new Set(
+        calibrated.filter((slot) => confirmSlotMatchesWeek(slot, week)).map(confirmSlotKey)
+      );
+      if (rawKeys.size !== calibratedKeys.size || [...rawKeys].some((key) => !calibratedKeys.has(key))) {
+        list.push(week);
+      }
+    }
+    return list;
+  };
+
+  const confirmCurrentWeek = () => {
+    const info = timetableConfirmTerm();
+    if (!info.monday) return 1;
+    const today = new Date();
+    const todayStart = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+    const diff = Math.floor((todayStart - info.monday) / 86400000);
+    if (diff < 0) return 1;
+    return clamp(Math.floor(diff / 7) + 1, 1, info.totalWeeks);
+  };
+
+  const confirmWeekHasClass = (courses, week) =>
+    courses.some((course) =>
+      confirmCourseSchedule(course).schedule.some((slot) => confirmSlotMatchesWeek(slot, week))
+    );
+
+  const confirmDefaultWeek = (courses, changedCourses) => {
+    const total = timetableConfirmTerm().totalWeeks;
+    const current = confirmCurrentWeek();
+    const diffWeeks = [...new Set(changedCourses.flatMap(confirmDiffWeeks))].sort((a, b) => a - b);
+    if (confirmWeekHasClass(courses, current)) return current;
+    const addedWeeks = changedCourses.flatMap((course) => {
+      const raw = validSchedule(course.rawSchedule);
+      const rawWeeks = new Set();
+      raw.forEach((slot) => {
+        for (let week = 1; week <= total; week += 1) {
+          if (confirmSlotMatchesWeek(slot, week)) rawWeeks.add(`${confirmSlotKey(slot)}@${week}`);
+        }
+      });
+      return confirmDiffWeeks(course).filter((week) =>
+        validSchedule(course.calibratedSchedule).some(
+          (slot) => confirmSlotMatchesWeek(slot, week) && !rawWeeks.has(`${confirmSlotKey(slot)}@${week}`)
+        )
+      );
+    });
+    if (addedWeeks.length) return Math.min(...addedWeeks);
+    if (diffWeeks.length) return diffWeeks[0];
+    for (let week = 1; week <= total; week += 1) {
+      if (confirmWeekHasClass(courses, week)) return week;
+    }
+    return current;
+  };
+
+  const renderTimetableConfirmBoard = (week) => {
+    const courses = asArray(pick(state.timetable.preview || {}, "courses"));
+    const periods = timetablePeriods();
+    const dates = confirmWeekDates(week);
+    const head = [`<div class="tlt-corner">节次</div>`]
+      .concat(
+        WEEKDAY_LABELS.slice(1).map((label, index) => {
+          const date = dates ? dates[index] : null;
+          const today = date && isTodayDate(date);
+          return `<div class="tlt-day ${today ? "is-today" : ""}"><b>${label}</b><span>${date ? dateLabel(date) : ""}</span>${today ? "<em>今天</em>" : ""}</div>`;
+        })
+      )
+      .join("");
+
+    let cells = "";
+    for (let n = 1; n <= 14; n += 1) {
+      const slot = periods[n - 1];
+      cells += `<div class="tlt-time ${n === 5 || n === 10 ? "is-break" : ""}"><b>${n}</b><span>${esc(slot.start)}</span></div>`;
+      for (let day = 0; day < 7; day += 1) {
+        const date = dates ? dates[day] : null;
+        const today = date && isTodayDate(date);
+        cells += `<div class="tlt-cell ${today ? "is-today" : ""} ${n === 5 || n === 10 ? "is-break" : ""}" style="grid-column:${day + 2};grid-row:${n + 1}"></div>`;
+      }
+    }
+
+    let blocks = "";
+    let shown = 0;
+    courses.forEach((course) => {
+      const state2 = confirmCourseSchedule(course);
+      state2.schedule.forEach((slot) => {
+        if (!confirmSlotMatchesWeek(slot, week)) return;
+        const day = Number(pick(slot, "dayOfWeek", "day_of_week"));
+        const start = clamp(Number(pick(slot, "startPeriod", "start_period")) || 1, 1, 14);
+        const end = clamp(Number(pick(slot, "endPeriod", "end_period")) || start, start, 14);
+        const room =
+          String(pick(slot, "room") || "").trim() || String(pick(course, "location") || "").trim();
+        const teacher = String(pick(course, "teacher") || "").trim();
+        const color = String(pick(course, "color") || "#1749A0");
+        const isNew =
+          state2.changed &&
+          state2.adopted &&
+          !state2.raw.some(
+            (rawSlot) => confirmSlotKey(rawSlot) === confirmSlotKey(slot) && confirmSlotMatchesWeek(rawSlot, week)
+          );
+        shown += 1;
+        const label = `${course.name} · ${[teacher, room].filter(Boolean).join(" · ") || "地点待定"} · ${WEEKDAY_LABELS[day]} ${start}-${end} 节 · ${slotWeeksText(slot)}`;
+        const inner = `<span class="tlt-block-name">${esc(course.name)}</span>
+          <span class="tlt-block-meta">${esc([teacher, room].filter(Boolean).join(" · ") || "地点待定")}</span>
+          <span class="tlt-block-weeks">${esc(slotWeeksText(slot))}</span>`;
+        const classes = ["tlt-block", state2.changed ? (state2.adopted ? "is-changed" : "is-raw") : "", isNew ? "is-calibrated" : ""]
+          .filter(Boolean)
+          .join(" ");
+        const style = `grid-column:${day + 1};grid-row:${start + 1} / span ${end - start + 1};--course-color:${esc(color)}`;
+        if (state2.changed) {
+          blocks += `<button type="button" class="${classes}" style="${style}" data-tt-confirm-toggle="${esc(course.id)}" aria-pressed="${state2.adopted}" title="${esc(label)}${state2.adopted ? " · 已采用校准，点击恢复教务原始" : " · 保留原始，点击采用校准"}">${inner}</button>`;
+        } else {
+          blocks += `<span class="${classes}" style="${style}" title="${esc(label)}">${inner}</span>`;
+        }
+      });
+    });
+
+    return `<div class="tlt-scroll">
+      <div class="tlt-board tlt-confirm-board" role="group" aria-label="第 ${week} 周预览课表">
+        ${head}${cells}${blocks}
+        ${
+          shown
+            ? ""
+            : `<div class="tlt-empty"><span class="tlt-empty-icon">${ICONS.calendar}</span><strong>本周没有排课</strong><span>可切换其它周查看；仅影响确认稿，尚未写入主课表。</span></div>`
+        }
+      </div>
+    </div>`;
+  };
+
   const renderTimetableConfirm = (compact = false) => {
     const preview = state.timetable.preview;
     if (!preview) return "";
@@ -5243,55 +5735,119 @@
     const summary = preview.summary || {};
     const warning = preview.warning || "";
     const mode = preview.mode === "advanced" ? "高级模式" : "快速模式";
-    const courseRows = changed
+    const total = timetableConfirmTerm().totalWeeks;
+    const week = clamp(Number(state.timetable.confirmWeek) || confirmDefaultWeek(courses, changed), 1, total);
+    const diffWeekSet = new Set(changed.flatMap(confirmDiffWeeks));
+    const unscheduled = courses.filter(
+      (course) => !validSchedule(course.rawSchedule).length && !validSchedule(course.calibratedSchedule).length
+    );
+    const warningCourses = changed.filter((course) =>
+      asArray(pick(pick(course, "calibration"), "warnings")).length
+    );
+
+    const dots = [];
+    for (let w = 1; w <= total; w += 1) {
+      const has = courses.some((course) => {
+        const view = confirmCourseSchedule(course);
+        return view.schedule.some((slot) => confirmSlotMatchesWeek(slot, w));
+      });
+      const classes = ["tlt-week-dot"];
+      if (has) classes.push("has-class");
+      if (diffWeekSet.has(w)) classes.push("has-diff");
+      if (w === confirmCurrentWeek()) classes.push("is-current");
+      if (w === week) classes.push("is-active");
+      const weekDate = confirmWeekDates(w);
+      dots.push(
+        `<button type="button" class="${classes.join(" ")}" data-tt-confirm-week="${w}" aria-label="第 ${w} 周" aria-pressed="${w === week}" title="第 ${w} 周${weekDate ? ` · ${dateLabel(weekDate[0])} – ${dateLabel(weekDate[6])}` : ""}${diffWeekSet.has(w) ? " · 有校准差异" : ""}"><span class="tlt-week-dot-num">${w}</span></button>`
+      );
+    }
+
+    const chips = changed
       .map((course) => {
         const id = String(course.id);
-        const checked = state.timetable.confirmSelections.has(id);
-        const calibration = pick(course, "calibration") || {};
-        const warnings = asArray(pick(calibration, "warnings"));
-        return `<label class="tlt-confirm-course ${checked ? "is-selected" : ""}">
-          <input type="checkbox" data-tt-confirm-course="${esc(id)}" ${checked ? "checked" : ""} ${state.timetable.confirming ? "disabled" : ""} />
-          <span class="tlt-confirm-course-main">
-            <span class="tlt-confirm-course-head">
-              <b>${esc(course.name || id)}</b>
-              <em>${checked ? "采用校准后排课" : "保留教务原始排课"}</em>
-            </span>
-            <span class="tlt-confirm-diff">
-              <span class="tlt-confirm-diff-col"><small>教务原始</small>${formatReconcileSlots(course.rawSchedule)}</span>
-              <span class="tlt-confirm-diff-col is-after"><small>校准后</small>${formatReconcileSlots(course.calibratedSchedule)}</span>
-            </span>
-            ${pick(calibration, "reason") ? `<span class="tlt-confirm-reason">${esc(pick(calibration, "reason"))}</span>` : ""}
-            ${pick(calibration, "evidence") ? `<span class="tlt-confirm-evidence">依据：${esc(pick(calibration, "evidence"))}</span>` : ""}
-            ${warnings.length ? `<span class="tlt-confirm-warning">${ICONS.alert} ${warnings.map((item) => esc(item)).join("；")}</span>` : ""}
-          </span>
-        </label>`;
+        const on = state.timetable.confirmSelections.has(id);
+        const warnings = asArray(pick(pick(course, "calibration"), "warnings"));
+        return `<button type="button" class="tlt-confirm-chip ${on ? "is-on" : ""}" data-tt-confirm-toggle="${esc(id)}" aria-pressed="${on}" ${state.timetable.confirming ? "disabled" : ""}>
+          <span class="tlt-confirm-chip-check">${on ? ICONS.check : ""}</span>
+          <span>${esc(course.name || id)}</span>
+          ${warnings.length ? `<span class="tlt-confirm-chip-warn" title="${esc(warnings.join("；"))}">${ICONS.alert}</span>` : ""}
+        </button>`;
       })
       .join("");
-    const unchanged = courses
-      .filter((course) => !(pick(course, "calibration") && pick(pick(course, "calibration"), "changed")))
-      .map((course) => `<span class="tlt-confirm-plain-course">${esc(course.name || course.id)}</span>`)
+
+    const details = changed
+      .map((course) => {
+        const calibration = pick(course, "calibration") || {};
+        const warnings = asArray(pick(calibration, "warnings"));
+        const diffWeeks = confirmDiffWeeks(course);
+        const rawText = scheduleSummary(course.rawSchedule);
+        const calibratedText = scheduleSummary(course.calibratedSchedule);
+        return `<div class="tlt-confirm-detail">
+          <div class="tlt-confirm-detail-head">
+            <b>${esc(course.name || course.id)}</b>
+            <small>${diffWeeks.length ? `差异：${compactWeeks(diffWeeks)}` : "有备注校准"}</small>
+          </div>
+          <p class="tlt-confirm-detail-schedule"><span>教务原始</span>${esc(rawText)}</p>
+          <p class="tlt-confirm-detail-schedule is-after"><span>校准后</span>${esc(calibratedText)}</p>
+          ${pick(calibration, "reason") ? `<p class="tlt-confirm-detail-reason">${esc(pick(calibration, "reason"))}</p>` : ""}
+          ${pick(calibration, "evidence") ? `<p class="tlt-confirm-detail-evidence">依据：${esc(pick(calibration, "evidence"))}</p>` : ""}
+          ${warnings.map((item) => `<p class="tlt-confirm-detail-warning">${ICONS.alert} ${esc(item)}</p>`).join("")}
+        </div>`;
+      })
       .join("");
+
     return `<div class="tlt-confirm ${compact ? "is-compact" : ""}">
       <div class="tlt-confirm-head">
         <span class="tlt-kicker">第 3 步 · 导入结果确认</span>
         <h2>确认并固定课表</h2>
-        <p>${compact ? "核对校准差异后再固定；确认前不会写入主课表。" : "课表尚未写入；核对（必要时勾选采用校准）后，点击下方按钮才会固定到「我的课表」。"}</p>
+        <p>下面就是固定后的课表；${changed.length ? "带角标的课程为本次校准结果，点击课块或下方课程名可切回教务原始排课。" : "本次没有校准差异。"}核对后点击底部按钮才会写入「我的课表」。</p>
       </div>
       <div class="tlt-confirm-summary">
         <span><b>${Number(summary.totalCourses) || courses.length}</b> 门课程</span>
         <span><b>${selectedCount}</b> 门采用校准</span>
-        <span><b>${Number(summary.unscheduledCourses) || 0}</b> 门待通知/未排课</span>
+        <span><b>${unscheduled.length || Number(summary.unscheduledCourses) || 0}</b> 门待通知/未排课</span>
         <span class="tlt-confirm-mode">${mode}</span>
       </div>
       ${warning ? `<div class="tlt-error">${ICONS.alert}<span>${esc(warning)}</span></div>` : ""}
+      <div class="tlt-confirm-weekbar">
+        <div class="tlt-confirm-weekhead">
+          <span class="tlt-weeklabel">第 <b>${week}</b> 周</span>
+          <span class="tlt-weekdates">${(() => {
+            const weekDate = confirmWeekDates(week);
+            return weekDate ? `${weekDate[0].getFullYear()}.${dateLabel(weekDate[0])} – ${dateLabel(weekDate[6])}` : "官方周历未获取";
+          })()}</span>
+          ${diffWeekSet.has(week) ? '<span class="tlt-confirm-weekflag">本周有校准差异</span>' : ""}
+        </div>
+        <div class="tlt-weeks" role="group" aria-label="切换教学周">${dots.join("")}</div>
+      </div>
+      <div class="tlt-mobile-hint">${ICONS.info}左右滑动查看整周；点击课块切换采用校准</div>
+      ${renderTimetableConfirmBoard(week)}
+      <div class="tlt-confirm-legend">
+        <span class="tlt-legend"><i></i>最终排课</span>
+        ${changed.length ? `<span class="tlt-legend is-calibrated"><i></i>校准新增周次</span><span class="tlt-legend is-raw"><i></i>保留教务原始</span>` : ""}
+      </div>
       ${
         changed.length
-          ? `<div class="tlt-confirm-list">${courseRows}</div>`
+          ? `<div class="tlt-confirm-pick">
+              <div class="tlt-confirm-pick-head"><span>采用校准</span><small>点课程名或课块切换；不选则保留教务原始排课</small>
+                <span class="tlt-confirm-pick-actions">
+                  <button type="button" class="tlt-link-btn" data-tt-confirm-select-all ${selectedCount === changed.length || state.timetable.confirming ? "disabled" : ""}>全部采用</button>
+                  <button type="button" class="tlt-link-btn" data-tt-confirm-select-none ${selectedCount === 0 || state.timetable.confirming ? "disabled" : ""}>全部保留原始</button>
+                </span>
+              </div>
+              <div class="tlt-confirm-chips">${chips}</div>
+            </div>
+            <details class="tlt-confirm-details">
+              <summary>查看校准说明（${changed.length} 门${warningCourses.length ? ` · ${warningCourses.length} 门有提示` : ""}）</summary>
+              ${details}
+            </details>`
           : `<div class="tlt-confirm-empty">${ICONS.check} 本次没有需要校准的排课差异，确认后直接固定教务原始课表。</div>`
       }
       ${
-        unchanged
-          ? `<div class="tlt-confirm-unchanged"><span>无需校准：</span>${unchanged}</div>`
+        unscheduled.length
+          ? `<div class="tlt-confirm-unchanged"><span>待通知/未排课：</span>${unscheduled
+              .map((course) => `<span class="tlt-confirm-plain-course">${esc(course.name || course.id)}</span>`)
+              .join("")}</div>`
           : ""
       }
       <div class="tlt-confirm-actions">
@@ -5304,9 +5860,11 @@
     </div>`;
   };
 
+
   const discardTimetablePreview = () => {
     state.timetable.preview = null;
     state.timetable.confirmSelections = new Set();
+    state.timetable.confirmWeek = null;
     state.timetable.confirming = false;
     state.timetable.error = "";
     if (state.timetable.importSource === "reimport") renderReimportModal();
@@ -5546,11 +6104,10 @@
   };
 
   const openSettingsModal = () => {
-    state.timetable.settingsEditingAccount = false;
-    renderSettingsModal();
+    navigateTo("settings");
   };
 
-  const renderSettingsModal = () => {
+  const settingsData = () => {
     const cfg = timetableConfig();
     const vault = state.vault || {};
     const editing = Boolean(state.timetable.settingsEditingAccount);
@@ -5562,131 +6119,192 @@
       intervalMinutes: 60,
       quietHours: { enabled: true, start: "23:00", end: "07:00" }
     };
-    openModal(`<div class="modal-card tlt-modal tlt-settings-modal">
-      <div class="modal-header">
-        <div>
-          <h2 class="modal-title">设置</h2>
-          <p class="modal-subtitle">浙大账号、课表校准模型、本地数据与后台采集。改动只影响本机。</p>
+    return { cfg, vault, editing, custom, builtin, modelMode, syncPolicy };
+  };
+
+  const settingsSectionAccount = (d) => {
+    const { vault, editing } = d;
+    return `<section class="tlt-settings-section" id="sec-account">
+      <div class="tlt-settings-head"><span class="tlt-settings-num">01</span><div><h3>浙大账号</h3><p>研究生教务 · 统一身份认证</p></div></div>
+      <div class="tlt-settings-body-inner">
+        <div class="tlt-account-card">
+          <span class="tlt-avatar">${vault.configured ? "浙" : "未"}</span>
+          <div class="tlt-account-info">
+            <b class="mono">${esc(vault.configured ? vault.usernameMasked || "已连接" : "未绑定账号")}</b>
+            <small>${vault.configured ? `<span class="sync-dot"></span>已连接 · 凭据本机加密` : "导入课表或重新导入时需要登录"}</small>
+          </div>
+          <div class="tlt-account-actions">
+            <button type="button" class="btn btn-secondary btn-sm" data-tt-settings-account-edit>${vault.configured ? "更新" : "绑定账号"}</button>
+            ${vault.configured ? `<button type="button" class="btn btn-ghost btn-sm" data-tt-settings-account-clear>清除</button>` : ""}
+          </div>
         </div>
-        <button type="button" class="icon-btn" data-close-modal aria-label="关闭">✕</button>
+        ${
+          editing
+            ? `<div class="tlt-inline-form">
+                <div class="tlt-field">
+                  <div class="tlt-field-head"><span class="tlt-label">学号</span></div>
+                  <input id="tt-settings-account-id" class="input mono" autocomplete="username" placeholder="输入研究生学号" value="" />
+                </div>
+                <div class="tlt-field">
+                  <div class="tlt-field-head"><span class="tlt-label">统一身份认证密码</span></div>
+                  <input id="tt-settings-account-password" class="input mono" type="password" autocomplete="current-password" placeholder="输入密码" value="" />
+                </div>
+                <div class="tlt-inline-actions">
+                  <button type="button" class="btn btn-ghost btn-sm" data-tt-settings-account-cancel>取消</button>
+                  <button type="button" class="btn btn-primary btn-sm" data-tt-settings-account-save>保存账号</button>
+                </div>
+              </div>`
+            : ""
+        }
       </div>
-      <div class="modal-body tlt-settings-body">
-        <section class="tlt-settings-section">
-          <div class="tlt-settings-head"><span class="tlt-settings-num">01</span><div><h3>浙大账号</h3><p>研究生教务 · 统一身份认证</p></div></div>
-          <div class="tlt-settings-body-inner">
-            <div class="tlt-account-card">
-              <span class="tlt-avatar">${vault.configured ? "浙" : "未"}</span>
-              <div class="tlt-account-info">
-                <b class="mono">${esc(vault.configured ? vault.usernameMasked || "已连接" : "未绑定账号")}</b>
-                <small>${vault.configured ? `<span class="sync-dot"></span>已连接 · 凭据本机加密` : "导入课表或重新导入时需要登录"}</small>
-              </div>
-              <div class="tlt-account-actions">
-                <button type="button" class="btn btn-secondary btn-sm" data-tt-settings-account-edit>${vault.configured ? "更新" : "绑定账号"}</button>
-                ${vault.configured ? `<button type="button" class="btn btn-ghost btn-sm" data-tt-settings-account-clear>清除</button>` : ""}
-              </div>
-            </div>
-            ${
-              editing
-                ? `<div class="tlt-inline-form">
-                    <div class="tlt-field">
-                      <div class="tlt-field-head"><span class="tlt-label">学号</span></div>
-                      <input id="tt-settings-account-id" class="input mono" autocomplete="username" placeholder="输入研究生学号" value="" />
-                    </div>
-                    <div class="tlt-field">
-                      <div class="tlt-field-head"><span class="tlt-label">统一身份认证密码</span></div>
-                      <input id="tt-settings-account-password" class="input mono" type="password" autocomplete="current-password" placeholder="输入密码" value="" />
-                    </div>
-                    <div class="tlt-inline-actions">
-                      <button type="button" class="btn btn-ghost btn-sm" data-tt-settings-account-cancel>取消</button>
-                      <button type="button" class="btn btn-primary btn-sm" data-tt-settings-account-save>保存账号</button>
-                    </div>
-                  </div>`
-                : ""
-            }
-          </div>
-        </section>
+    </section>`;
+  };
 
-        <section class="tlt-settings-section">
-          <div class="tlt-settings-head"><span class="tlt-settings-num">02</span><div><h3>课表高级模式模型</h3><p>仅用于高级模式课表校准；后台智云采集不调用模型</p></div></div>
-          <div class="tlt-settings-body-inner">
-            <label class="tlt-model-option ${modelMode === "builtin" ? "is-selected" : ""}">
-              <input type="radio" name="tt-model-mode" value="builtin" ${modelMode === "builtin" ? "checked" : ""} />
-              <span class="tlt-radio"></span>
-              <span><b>内置模型 ${builtin.available ? "" : "（未检测到密钥）"}</b><small>${builtin.available ? `${esc(builtin.name || builtin.model || "服务端模型")} · 无需填写 API Key` : "服务端未读取到 .env / ../.data/assistant.env 中的模型密钥"}</small></span>
-            </label>
-            <label class="tlt-model-option ${modelMode === "custom" ? "is-selected" : ""}">
-              <input type="radio" name="tt-model-mode" value="custom" ${modelMode === "custom" ? "checked" : ""} />
-              <span class="tlt-radio"></span>
-              <span><b>自定义覆盖</b><small>填写自己的 OpenAI 兼容或 Anthropic 接口，仅保存在本机数据库</small></span>
-            </label>
-            <div class="tlt-model-custom ${modelMode === "custom" ? "" : "is-hidden"}" id="tt-model-custom">
-              <div class="tlt-field">
-                <div class="tlt-field-head"><span class="tlt-label">Base URL</span></div>
-                <input id="tt-model-base" class="input mono" type="url" placeholder="https://api.example.com/v1" value="${esc(custom.baseUrl || "")}" />
-              </div>
-              <div class="tlt-field">
-                <div class="tlt-field-head"><span class="tlt-label">模型标识</span></div>
-                <input id="tt-model-name" class="input mono" placeholder="例如 deepseek-chat" value="${esc(custom.model || "")}" />
-              </div>
-              <div class="tlt-field">
-                <div class="tlt-field-head"><span class="tlt-label">API Key</span><span class="tlt-hint">${custom.hasApiKey ? "已保存，留空保持不变" : "仅保存在本机"}</span></div>
-                <input id="tt-model-key" class="input mono" type="password" placeholder="${custom.hasApiKey ? "已保存，留空保持不变" : "sk-…"}" value="" />
-              </div>
-              <div class="tlt-field">
-                <div class="tlt-field-head"><span class="tlt-label">协议</span></div>
-                <select id="tt-model-protocol" class="input">
-                  <option value="openai" ${custom.protocol !== "anthropic" ? "selected" : ""}>OpenAI 兼容</option>
-                  <option value="anthropic" ${custom.protocol === "anthropic" ? "selected" : ""}>Anthropic</option>
-                </select>
-              </div>
-            </div>
-            <p class="tlt-model-status">${ICONS.sparkles}当前生效：${esc(cfg.activeModel ? `${cfg.activeModel.source === "custom" ? "自定义" : "内置"} · ${cfg.activeModel.name || cfg.activeModel.model}` : "无可用模型（高级模式暂不可用）")}</p>
-            <div class="tlt-inline-actions" style="justify-content:flex-end">
-              <button type="button" class="btn btn-primary btn-sm" data-tt-settings-save-model>保存模型</button>
-            </div>
+  const settingsSectionModel = (d) => {
+    const { cfg, custom } = d;
+    const active = cfg.activeModel || null;
+    const statusText = active
+      ? `${active.source === "custom" ? "自定义" : "服务端预置"} · ${esc(active.name || active.model || "")}`
+      : "未配置模型（只能使用快速模式）";
+    return `<section class="tlt-settings-section" id="sec-model">
+      <div class="tlt-settings-head"><span class="tlt-settings-num">02</span><div><h3>课表模型（可选）</h3><p>仅用于高级模式校准；开源版默认不带密钥</p></div></div>
+      <div class="tlt-settings-body-inner">
+        <div class="tlt-model-option is-selected">
+          <span class="tlt-radio"></span>
+          <span><b>自定义模型</b><small>填写你自己的 OpenAI 兼容或 Anthropic 接口，密钥只保存在本机数据库；不配置也能用快速模式导入。</small></span>
+        </div>
+        <div class="tlt-model-custom" id="tt-model-custom">
+          <div class="tlt-field">
+            <div class="tlt-field-head"><span class="tlt-label">Base URL</span></div>
+            <input id="tt-model-base" class="input mono" type="url" placeholder="https://api.example.com/v1" value="${esc(custom.baseUrl || "")}" />
           </div>
-        </section>
-
-        <section class="tlt-settings-section">
-          <div class="tlt-settings-head"><span class="tlt-settings-num">03</span><div><h3>数据管理</h3><p>课表、课件与转写均保存在本机</p></div></div>
-          <div class="tlt-settings-body-inner">
-            <div class="tlt-data-card">
-              ${ICONS.file}
-              <div><b>${state.courses.length ? `本地数据 · ${state.courses.length} 门课程` : "本地数据 · 暂无课表"}</b><small>清空课表、课件与转写，不会删除浙大账号与模型配置</small></div>
-              <button type="button" class="btn btn-secondary btn-sm" data-tt-settings-clear-data ${state.courses.length ? "" : "disabled"}>清空本地数据</button>
-            </div>
+          <div class="tlt-field">
+            <div class="tlt-field-head"><span class="tlt-label">模型标识</span></div>
+            <input id="tt-model-name" class="input mono" placeholder="例如 deepseek-chat" value="${esc(custom.model || "")}" />
           </div>
-        </section>
-
-        <details class="tlt-advanced-settings">
-          <summary>${ICONS.settings} 高级设置 · 智云后台采集</summary>
-          <div class="tlt-advanced-body">
-            <label class="tlt-check-row">
-              <input type="checkbox" id="zy-auto-enabled" ${syncPolicy.enabled !== false ? "checked" : ""} />
-              <span><b>导入后自动采集，并在课后自动增量</b><small>关闭后仍可在单课里手动采集；后台只在本地服务运行时执行。</small></span>
-            </label>
-            <div class="tlt-advanced-grid">
-              <label class="tlt-field">
-                <span class="tlt-label">检查间隔</span>
-                <select id="zy-auto-interval" class="input">
-                  ${[30, 60, 120, 240].map((minutes) => `<option value="${minutes}" ${Number(syncPolicy.intervalMinutes) === minutes ? "selected" : ""}>每 ${minutes} 分钟</option>`).join("")}
-                </select>
-              </label>
-              <label class="tlt-check-row" style="margin-top:22px">
-                <input type="checkbox" id="zy-auto-quiet" ${syncPolicy.quietHours && syncPolicy.quietHours.enabled !== false ? "checked" : ""} />
-                <span><b>夜间静默</b><small>${esc((syncPolicy.quietHours && syncPolicy.quietHours.start) || "23:00")}–${esc((syncPolicy.quietHours && syncPolicy.quietHours.end) || "07:00")}</small></span>
-              </label>
-            </div>
-            <div class="tlt-inline-actions" style="justify-content:flex-end">
-              <button type="button" class="btn btn-primary btn-sm" data-zy-save-sync>保存后台设置</button>
-            </div>
+          <div class="tlt-field">
+            <div class="tlt-field-head"><span class="tlt-label">API Key</span><span class="tlt-hint">${custom.hasApiKey ? "已保存，留空保持不变" : "仅保存在本机"}</span></div>
+            <input id="tt-model-key" class="input mono" type="password" placeholder="${custom.hasApiKey ? "已保存，留空保持不变" : "sk-…"}" value="" />
           </div>
-        </details>
+          <div class="tlt-field">
+            <div class="tlt-field-head"><span class="tlt-label">协议</span></div>
+            <select id="tt-model-protocol" class="input">
+              <option value="openai" ${custom.protocol !== "anthropic" ? "selected" : ""}>OpenAI 兼容</option>
+              <option value="anthropic" ${custom.protocol === "anthropic" ? "selected" : ""}>Anthropic</option>
+            </select>
+          </div>
+        </div>
+        <p class="tlt-model-status">${ICONS.sparkles}当前生效：${statusText}</p>
+        <div class="tlt-inline-actions">
+          <button type="button" class="btn btn-primary btn-sm" data-tt-settings-save-model>保存模型</button>
+        </div>
       </div>
-      <div class="modal-footer">
-        <button type="button" class="btn btn-primary" data-close-modal>完成</button>
+    </section>`;
+  };
+
+  const settingsSectionAppearance = () => `<section class="tlt-settings-section" id="sec-appearance">
+      <div class="tlt-settings-head"><span class="tlt-settings-num">03</span><div><h3>界面主题</h3><p>只影响本机浏览器的显示</p></div></div>
+      <div class="tlt-settings-body-inner">
+        <div class="theme-switcher" role="group" aria-label="界面主题">
+          <button type="button" class="theme-btn ${state.theme === "dark" ? "is-active" : ""}" data-theme-value="dark">深色</button>
+          <button type="button" class="theme-btn ${state.theme === "light" ? "is-active" : ""}" data-theme-value="light">浅色</button>
+        </div>
       </div>
-    </div>`);
+    </section>`;
+
+  const settingsSectionData = () => `<section class="tlt-settings-section" id="sec-data">
+      <div class="tlt-settings-head"><span class="tlt-settings-num">04</span><div><h3>数据管理</h3><p>课表、课件与转写均保存在本机</p></div></div>
+      <div class="tlt-settings-body-inner">
+        <div class="tlt-data-card">
+          ${ICONS.file}
+          <div><b>${state.courses.length ? `本地数据 · ${state.courses.length} 门课程` : "本地数据 · 暂无课表"}</b><small>清空课表、课件与转写，不会删除浙大账号与模型配置</small></div>
+          <button type="button" class="btn btn-secondary btn-sm" data-tt-settings-clear-data ${state.courses.length ? "" : "disabled"}>清空本地数据</button>
+        </div>
+        <div class="tlt-data-card is-quiet">
+          ${ICONS.refresh}
+          <div><b>重新运行初始化引导</b><small>不删除数据，仅重新打开连接教务与导入流程。</small></div>
+          <button type="button" class="btn btn-secondary btn-sm" data-run-onboarding>重新运行</button>
+        </div>
+      </div>
+    </section>`;
+
+  const settingsSectionAdvanced = (d) => {
+    const { syncPolicy } = d;
+    return `<section class="tlt-settings-section" id="sec-advanced">
+      <div class="tlt-settings-head"><span class="tlt-settings-num">05</span><div><h3>智云后台采集</h3><p>导入后自动采集，并在课后自动增量</p></div></div>
+      <div class="tlt-settings-body-inner">
+        <label class="tlt-check-row">
+          <input type="checkbox" id="zy-auto-enabled" ${syncPolicy.enabled !== false ? "checked" : ""} />
+          <span><b>导入后自动采集，并在课后自动增量</b><small>关闭后仍可在单课里手动采集；后台只在本地服务运行时执行。</small></span>
+        </label>
+        <div class="tlt-advanced-grid">
+          <label class="tlt-field">
+            <span class="tlt-label">检查间隔</span>
+            <select id="zy-auto-interval" class="input">
+              ${[30, 60, 120, 240].map((minutes) => `<option value="${minutes}" ${Number(syncPolicy.intervalMinutes) === minutes ? "selected" : ""}>每 ${minutes} 分钟</option>`).join("")}
+            </select>
+          </label>
+          <label class="tlt-check-row" style="margin-top:22px">
+            <input type="checkbox" id="zy-auto-quiet" ${syncPolicy.quietHours && syncPolicy.quietHours.enabled !== false ? "checked" : ""} />
+            <span><b>夜间静默</b><small>${esc((syncPolicy.quietHours && syncPolicy.quietHours.start) || "23:00")}–${esc((syncPolicy.quietHours && syncPolicy.quietHours.end) || "07:00")}</small></span>
+          </label>
+        </div>
+        <div class="tlt-inline-actions">
+          <button type="button" class="btn btn-primary btn-sm" data-zy-save-sync>保存后台设置</button>
+        </div>
+      </div>
+    </section>`;
+  };
+
+  const settingsTabs = () => [
+    { id: "account", label: "浙大账号", desc: "统一身份认证" },
+    { id: "model", label: "课表模型", desc: "高级模式校准" },
+    { id: "appearance", label: "外观", desc: "深色 / 浅色" },
+    { id: "data", label: "数据", desc: "本机存储" },
+    { id: "advanced", label: "后台采集", desc: "智云自动同步" }
+  ];
+
+  const settingsTabId = () => {
+    const aliased = state.settingsTab === "models" ? "model" : state.settingsTab === "storage" ? "data" : state.settingsTab;
+    return settingsTabs().some((tab) => tab.id === aliased) ? aliased : "account";
+  };
+
+  const renderSettingsPage = () => {
+    const d = settingsData();
+    const active = settingsTabId();
+    const sections = {
+      account: settingsSectionAccount(d),
+      model: settingsSectionModel(d),
+      appearance: settingsSectionAppearance(),
+      data: settingsSectionData(d),
+      advanced: settingsSectionAdvanced(d)
+    };
+    return `<div class="settings-page">
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">设置</h1>
+          <p class="page-subtitle">浙大账号、课表校准模型、外观、本机数据与智云后台采集。改动只影响本机。</p>
+        </div>
+        <button type="button" class="btn btn-secondary btn-sm" data-nav="timetable">${ICONS.arrowLeft} 返回课表</button>
+      </div>
+      <div class="settings-layout">
+        <nav class="settings-nav" aria-label="设置分区">
+          ${settingsTabs()
+            .map(
+              (tab) => `<button type="button" class="settings-nav-item ${tab.id === active ? "is-active" : ""}" data-settings-tab="${tab.id}">
+                <b>${esc(tab.label)}</b>
+                <small>${esc(tab.desc)}</small>
+              </button>`
+            )
+            .join("")}
+        </nav>
+        <div class="settings-panel">${sections[active] || sections.account}</div>
+      </div>
+    </div>`;
+  };
+
+  const refreshSettingsSurface = () => {
+    if (state.view === "settings") renderAll({ keepScroll: true });
   };
 
   const saveTimetableAccount = async () => {
@@ -5708,7 +6326,7 @@
       state.timetable.settingsEditingAccount = false;
       toast("浙大账号已加密保存", "success");
       renderTopbar();
-      renderSettingsModal();
+      refreshSettingsSurface();
     } catch (err) {
       toast(err.message, "error");
     }
@@ -5722,31 +6340,13 @@
       state.timetable.settingsEditingAccount = false;
       toast("账号凭据已清除", "success");
       renderTopbar();
-      renderSettingsModal();
+      refreshSettingsSurface();
     } catch (err) {
       toast(err.message, "error");
     }
   };
 
   const saveTimetableModel = async () => {
-    const selected = document.querySelector('input[name="tt-model-mode"]:checked');
-    const mode = selected ? selected.value : "builtin";
-    if (mode === "builtin") {
-      try {
-        const data = await api("/api/timetable/model", {
-          method: "PUT",
-          body: { mode: "builtin" }
-        });
-        state.timetable.config = data.timetable || state.timetable.config;
-        await loadBootstrap();
-        renderTopbar();
-        renderSettingsModal();
-        toast("已切换为内置模型", "success");
-      } catch (err) {
-        toast(err.message, "error");
-      }
-      return;
-    }
     const value = (id) => {
       const el = document.getElementById(id);
       return el ? el.value : "";
@@ -5767,7 +6367,7 @@
       state.timetable.config = data.timetable || state.timetable.config;
       await loadBootstrap();
       renderTopbar();
-      renderSettingsModal();
+      refreshSettingsSurface();
       toast("自定义模型已保存，仅在本机生效", "success");
     } catch (err) {
       toast(err.message, "error");
@@ -5792,7 +6392,7 @@
       });
       state.settings = data.settings || { ...state.settings, zhiyunAutoSync: patch };
       if (state.zhiyun.sync) state.zhiyun.sync.policy = patch;
-      renderSettingsModal();
+      refreshSettingsSurface();
       toast(enabled ? "后台自动采集已开启" : "后台自动采集已关闭", "success");
     } catch (err) {
       toast(err.message, "error");
@@ -5827,6 +6427,34 @@
   /* ========================================================================
      Navigation & full render
      ======================================================================== */
+  const onboardingActive = () =>
+    state.booted &&
+    !state.forceOnboarding &&
+    state.courses.length === 0 &&
+    !importedTimetable();
+
+  const renderOnboardingPage = () => {
+    const forced = Boolean(state.forceOnboarding);
+    return `<div class="onboard-shell">
+      <header class="onboard-head">
+        <div class="onboard-brand">
+          <span class="brand-mark" aria-hidden="true">${ICONS.book}</span>
+          <div>
+            <b>求是学伴</b>
+            <small>本地个人学习工作台 · 首次使用引导</small>
+          </div>
+        </div>
+        ${forced ? `<button type="button" class="btn btn-ghost btn-sm" data-exit-onboarding>退出引导</button>` : ""}
+      </header>
+      ${renderTimetableEmpty()}
+      <div class="onboard-alt">
+        <span>暂时没有浙大账号？</span>
+        <button type="button" class="btn btn-ghost btn-sm" data-demo-seed>载入虚构示例体验</button>
+        <span>示例数据完全虚构，可随时在设置中清除。</span>
+      </div>
+    </div>`;
+  };
+
   const renderWorkspace = (options = {}) => {
     const workspace = document.getElementById("workspace");
     if (!workspace) return;
@@ -5841,14 +6469,13 @@
       </div>`;
     } else if (!state.booted) {
       html = `<div class="empty-state" style="padding:80px 20px"><span class="spinner spinner-lg"></span><span>正在读取本机数据…</span></div>`;
-    } else if (state.view === "timetable" || state.view === "schedule") html = renderTimetable();
+    } else if (onboardingActive() || state.forceOnboarding) html = renderOnboardingPage();
+    else if (state.view === "timetable" || state.view === "schedule") html = renderTimetable();
     else if (state.view === "courses") html = renderCourses();
     else if (state.view === "course-detail") html = renderCourseDetail();
     else if (state.view === "lesson-studio") html = state.lessonLoading ? `<div class="empty-state" style="padding:80px"><span class="spinner spinner-lg"></span><span>正在读取课次…</span></div>` : renderLessonStudio();
-    else if (state.view === "settings") {
-      html = renderTimetable();
-      requestAnimationFrame(openSettingsModal);
-    } else html = renderTimetable();
+    else if (state.view === "settings") html = renderSettingsPage();
+    else html = renderTimetable();
 
     workspace.innerHTML = html;
     if (options.resetScroll) workspace.scrollTop = 0;
@@ -5865,6 +6492,8 @@
   };
 
   const renderAll = (options = {}) => {
+    const onboarding = onboardingActive() || state.forceOnboarding;
+    document.body.classList.toggle("is-onboarding", onboarding);
     renderSidebar();
     renderTopbar();
     const viewChanged = state.lastRenderedView !== `${state.view}:${state.activeCourseId}:${state.activeLessonId}`;
@@ -5874,14 +6503,6 @@
   };
 
   const navigateTo = (view, options = {}) => {
-    if (view === "settings") {
-      state.view = "timetable";
-      state.mobileMenuOpen = false;
-      syncHash();
-      renderAll({ resetScroll: true });
-      openSettingsModal();
-      return;
-    }
     if (options.courseId !== undefined) state.activeCourseId = options.courseId;
     if (options.courseTab) state.courseTab = options.courseTab;
     if (options.lessonId) state.activeLessonId = options.lessonId;
@@ -6570,6 +7191,10 @@
     }
     const brand = document.getElementById("brand-home-btn");
     if (brand) brand.addEventListener("click", () => navigateTo("timetable"));
+    for (const id of ["command-trigger", "command-open-btn"]) {
+      const trigger = document.getElementById(id);
+      if (trigger) trigger.addEventListener("click", () => openCommandPalette());
+    }
     const mobileBtn = document.getElementById("mobile-menu-btn");
     const backdrop = document.getElementById("sidebar-backdrop");
     if (mobileBtn) {
@@ -6624,6 +7249,16 @@
       if (!target) return;
       const closest = (selector) => target.closest(selector);
 
+      if (target.id === "command-root") {
+        closeCommandPalette();
+        return;
+      }
+      const commandItem = closest("[data-command-item]");
+      if (commandItem) {
+        executeCommandItem(commandItem.dataset.commandItem || "");
+        return;
+      }
+
       if (target.id === "modal-root") {
         closeModal(false);
         return;
@@ -6645,6 +7280,10 @@
         closeCaptcha();
         return;
       }
+      if (closest("[data-theme-quick]")) {
+        applyTheme(state.theme === "dark" ? "light" : "dark");
+        return;
+      }
       if (closest("[data-open-settings]")) {
         openSettingsModal();
         return;
@@ -6660,7 +7299,8 @@
         captureTimetableForm();
         const nextMode = importModeBtn.dataset.ttImportMode === "advanced" ? "advanced" : "fast";
         if (nextMode === "advanced" && !timetableConfig().advancedAvailable) {
-          toast("服务端尚未配置可用的 AI 模型，请先使用快速模式或在设置中配置自定义模型", "warn");
+          toast("高级模式需要先配置模型；可以现在配置，也可以继续用快速模式", "warn");
+          openModelSetupModal();
           return;
         }
         state.timetable.mode = nextMode;
@@ -6677,6 +7317,40 @@
       if (closest("[data-tt-week-today]")) {
         state.timetable.week = currentTimetableWeek();
         renderAll({ keepScroll: true });
+        return;
+      }
+      const confirmWeekBtn = closest("[data-tt-confirm-week]");
+      if (confirmWeekBtn) {
+        state.timetable.confirmWeek = Number(confirmWeekBtn.dataset.ttConfirmWeek) || 1;
+        if (state.timetable.importSource === "reimport") renderReimportModal();
+        else renderAll({ keepScroll: true });
+        return;
+      }
+      const confirmToggle = closest("[data-tt-confirm-toggle]");
+      if (confirmToggle) {
+        const id = String(confirmToggle.dataset.ttConfirmToggle || "");
+        if (id && !state.timetable.confirming) {
+          if (state.timetable.confirmSelections.has(id)) state.timetable.confirmSelections.delete(id);
+          else state.timetable.confirmSelections.add(id);
+          if (state.timetable.importSource === "reimport") renderReimportModal();
+          else renderAll({ keepScroll: true });
+        }
+        return;
+      }
+      if (closest("[data-tt-confirm-select-all]")) {
+        state.timetable.confirmSelections = new Set(
+          asArray(pick(state.timetable.preview || {}, "courses"))
+            .filter((course) => pick(pick(course, "calibration"), "changed"))
+            .map((course) => String(course.id))
+        );
+        if (state.timetable.importSource === "reimport") renderReimportModal();
+        else renderAll({ keepScroll: true });
+        return;
+      }
+      if (closest("[data-tt-confirm-select-none]")) {
+        state.timetable.confirmSelections = new Set();
+        if (state.timetable.importSource === "reimport") renderReimportModal();
+        else renderAll({ keepScroll: true });
         return;
       }
       if (closest("[data-tt-confirm-back]")) {
@@ -6700,7 +7374,8 @@
         captureReimportForm();
         const nextMode = reimportModeBtn.dataset.ttReimportMode === "advanced" ? "advanced" : "fast";
         if (nextMode === "advanced" && !timetableConfig().advancedAvailable) {
-          toast("服务端尚未配置可用的 AI 模型，请先使用快速模式或在设置中配置自定义模型", "warn");
+          toast("高级模式需要先配置模型；可以现在配置，也可以继续用快速模式", "warn");
+          openModelSetupModal();
           return;
         }
         state.timetable.reimportMode = nextMode;
@@ -6723,12 +7398,12 @@
       }
       if (closest("[data-tt-settings-account-edit]")) {
         state.timetable.settingsEditingAccount = true;
-        renderSettingsModal();
+        refreshSettingsSurface();
         return;
       }
       if (closest("[data-tt-settings-account-cancel]")) {
         state.timetable.settingsEditingAccount = false;
-        renderSettingsModal();
+        refreshSettingsSurface();
         return;
       }
       if (closest("[data-tt-settings-account-save]")) {
@@ -6951,6 +7626,38 @@
         return;
       }
 
+      const lessonFilterBtn = closest("[data-lesson-filter]");
+      if (lessonFilterBtn) {
+        state.lessonFilter = lessonFilterBtn.dataset.lessonFilter || "all";
+        renderAll({ keepScroll: true });
+        return;
+      }
+      const courseEditBtn = closest("[data-course-edit]");
+      if (courseEditBtn) {
+        openCourseEditor(courseEditBtn.dataset.courseEdit || state.activeCourseId);
+        return;
+      }
+      if (closest("[data-course-slot-add]")) {
+        captureCourseEditorDraft();
+        if (state.courseEdit) {
+          state.courseEdit.draft.schedule.push({ dayOfWeek: 1, startPeriod: 1, endPeriod: 2, weeks: [], room: "" });
+          renderCourseEditorModal();
+        }
+        return;
+      }
+      const slotRemove = closest("[data-course-slot-remove]");
+      if (slotRemove) {
+        captureCourseEditorDraft();
+        if (state.courseEdit) {
+          state.courseEdit.draft.schedule.splice(Number(slotRemove.dataset.courseSlotRemove) || 0, 1);
+          renderCourseEditorModal();
+        }
+        return;
+      }
+      if (closest("[data-course-edit-save]")) {
+        await saveCourseEditor();
+        return;
+      }
       const uploadBtn = closest("[data-open-upload]");
       if (uploadBtn) {
         await openUpload(uploadBtn.dataset.course || state.activeCourseId);
@@ -7586,6 +8293,31 @@
         return;
       }
 
+      if (closest("[data-exit-onboarding]")) {
+        state.forceOnboarding = false;
+        navigateTo("timetable");
+        return;
+      }
+      if (closest("[data-run-onboarding]")) {
+        state.forceOnboarding = true;
+        state.view = "timetable";
+        state.mobileMenuOpen = false;
+        syncHash();
+        renderAll({ resetScroll: true });
+        return;
+      }
+      if (closest("[data-model-setup]")) {
+        openModelSetupModal();
+        return;
+      }
+      if (closest("[data-model-setup-save]")) {
+        await saveModelSetup();
+        return;
+      }
+      if (closest("[data-zy-auto-settings]")) {
+        navigateTo("settings", { settingsTab: "advanced" });
+        return;
+      }
       if (closest("[data-zy-save-sync]")) {
         await saveZhiyunSyncSettings();
         return;
@@ -7657,6 +8389,18 @@
     document.addEventListener("change", async (event) => {
       const target = event.target instanceof Element ? event.target : null;
       if (!target) return;
+      if (target.matches('input[name="ms-mode"]')) {
+        const custom = document.getElementById("ms-custom");
+        if (custom) custom.classList.toggle("is-hidden", target.value !== "custom");
+        const modal = target.closest(".modal-card");
+        if (modal) {
+          modal.querySelectorAll(".tlt-model-option").forEach((option) => {
+            const radio = option.querySelector('input[name="ms-mode"]');
+            option.classList.toggle("is-selected", Boolean(radio && radio.checked));
+          });
+        }
+        return;
+      }
       if (target.matches('input[name="tt-model-mode"]')) {
         const custom = document.getElementById("tt-model-custom");
         if (custom) custom.classList.toggle("is-hidden", target.value !== "custom");
@@ -7775,6 +8519,12 @@
         if (errorNode) errorNode.remove();
         return;
       }
+      if (target.id === "command-input") {
+        state.command.query = target.value;
+        state.command.active = 0;
+        renderCommandPalette();
+        return;
+      }
       if (target.id === "set-obsidian-dir") {
         const exportBtn = document.getElementById("export-obsidian-btn");
         if (exportBtn) exportBtn.disabled = !target.value.trim();
@@ -7802,16 +8552,21 @@
         return;
       }
       if (target.id === "course-search-input") {
+        const cursor = target.selectionStart;
         state.courseSearch = target.value;
-        const host = document.querySelector(".courses-grid");
-        if (!host) return;
-        const { view } = state;
-        if (view === "courses") {
-          const html = renderCourses();
-          const wrapper = document.createElement("div");
-          wrapper.innerHTML = html;
-          const grid = wrapper.querySelector(".courses-grid");
-          if (grid) host.innerHTML = grid.innerHTML;
+        if (state.view === "courses") {
+          renderAll({ keepScroll: true });
+          const nextInput = document.getElementById("course-search-input");
+          if (nextInput) {
+            nextInput.focus();
+            if (typeof cursor === "number") {
+              try {
+                nextInput.setSelectionRange(cursor, cursor);
+              } catch (_) {
+                /* ignore */
+              }
+            }
+          }
         }
       }
     });
@@ -7851,6 +8606,62 @@
     });
 
     document.addEventListener("keydown", (event) => {
+      const keyTarget = event.target instanceof Element ? event.target : null;
+      const typing = Boolean(
+        keyTarget &&
+          (keyTarget.matches("input, textarea, select") || keyTarget.isContentEditable)
+      );
+      if (document.body.classList.contains("is-onboarding")) {
+        if (event.key === "Escape" && state.forceOnboarding) {
+          state.forceOnboarding = false;
+          renderAll({ keepScroll: true });
+        }
+        return;
+      }
+      if ((event.metaKey || event.ctrlKey) && String(event.key || "").toLowerCase() === "k") {
+        event.preventDefault();
+        if (state.command.open) closeCommandPalette();
+        else openCommandPalette();
+        return;
+      }
+      if (state.command.open) {
+        const items = filteredCommandItems();
+        if (event.key === "Escape") {
+          event.preventDefault();
+          closeCommandPalette();
+          return;
+        }
+        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+          event.preventDefault();
+          if (!items.length) return;
+          const delta = event.key === "ArrowDown" ? 1 : -1;
+          const next = (Number(state.command.active) + delta + items.length) % items.length;
+          state.command.active = next;
+          renderCommandPalette();
+          return;
+        }
+        if (event.key === "Enter") {
+          const item = items[clamp(Number(state.command.active) || 0, 0, Math.max(0, items.length - 1))];
+          if (item) {
+            event.preventDefault();
+            executeCommandItem(item.id);
+          }
+          return;
+        }
+      }
+      if (event.key === "Enter" && keyTarget && !state.command.open) {
+        const actionable = keyTarget.closest("[data-open-course], [data-open-studio]");
+        if (actionable && actionable.getAttribute("role") === "link") {
+          event.preventDefault();
+          actionable.click();
+          return;
+        }
+      }
+      if (event.key === "/" && !typing && !state.command.open) {
+        event.preventDefault();
+        openCommandPalette();
+        return;
+      }
       if (event.key === "Escape") {
         if (!document.getElementById("nested-modal-root").hidden) {
           closeModal(true);
@@ -7893,6 +8704,7 @@
         }
       })();
       applyTheme(savedTheme || "light", false);
+      state.command.recent = loadCommandRecent();
     } catch (_) {
       applyTheme("light", false);
     }
@@ -7913,15 +8725,7 @@
         zhiyun: state.settings.sources ? state.settings.sources.zhiyun !== false : true,
         courses: state.settings.sources ? state.settings.sources.courses !== false : true
       };
-      if (state.settings.theme && ["light", "eyecare", "dark"].includes(state.settings.theme)) {
-        let localTheme = null;
-        try {
-          localTheme = localStorage.getItem("zju_copilot_theme");
-        } catch (_) {
-          localTheme = null;
-        }
-        if (!localTheme) applyTheme(state.settings.theme, false);
-      }
+      // 外观主题只保存在本机浏览器；旧的 settings.theme 不再作为默认值应用。
 
       await refreshCourses();
       await Promise.all([loadAllCourseDetails(), refreshAssignments()]);

@@ -115,6 +115,7 @@ function mapCourse(row) {
     semester: row.semester || '',
     campus: row.campus || '',
     location: row.location || '',
+    description: row.description || '',
     credits: row.credits === null || row.credits === undefined ? null : Number(row.credits),
     color: row.color || '#1D5BBF',
     sourceIds: parseJson(row.source_ids, {}),
@@ -1025,15 +1026,16 @@ export function createAppApi({
     if (!rules || typeof rules !== 'object' || Array.isArray(rules)) {
       throw httpError('课程要求需要是对象', 400);
     }
+    const description = text(body.description);
 
     const id = `course_${randomUUID().slice(0, 12)}`;
     const timestamp = nowIso();
     db.prepare(
       `INSERT INTO courses(
-         id, name, code, teacher, semester, campus, location, credits, color,
+         id, name, code, teacher, semester, campus, location, description, credits, color,
          source_ids, schedule_json, rules_json, source_locked, is_demo,
          last_synced_at, updated_at
-       ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,0,0,'',?)`
+       ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,0,0,'',?)`
     ).run(
       id,
       name,
@@ -1042,6 +1044,7 @@ export function createAppApi({
       text(body.semester),
       text(body.campus),
       text(body.location),
+      description,
       credits,
       text(body.color) || '#1D5BBF',
       JSON.stringify({}),
@@ -1118,7 +1121,8 @@ export function createAppApi({
       ['teacher', 'teacher'],
       ['semester', 'semester'],
       ['campus', 'campus'],
-      ['location', 'location']
+      ['location', 'location'],
+      ['description', 'description']
     ]) {
       if (body[key] !== undefined) setField(column, text(body[key]));
     }

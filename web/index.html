@@ -4,56 +4,73 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="color-scheme" content="light dark" />
-  <meta name="description" content="求是学伴 · 本地优先的浙大个人 AI 学习工作台：课表、智云 PPT × ASR 对齐笔记、作业 DDL 与可溯源复习问答。" />
+  <meta name="description" content="求是学伴 · 本地优先的浙大个人学习工作台：研究生课表、智云课堂 PPT × ASR 原始转写、可溯源的回放定位。" />
   <title>求是学伴 · ZJU Study Copilot</title>
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none'%3E%3Crect x='2' y='2' width='20' height='20' rx='6' fill='%231749A0'/%3E%3Cpath d='M6.5 8.2C6.5 7.54 7.04 7 7.7 7H11.5C12.88 7 14 8.12 14 9.5V17C14 16.17 13.33 15.5 12.5 15.5H7.7C7.04 15.5 6.5 14.96 6.5 14.3V8.2Z' stroke='%23FFFFFF' stroke-width='1.65' stroke-linejoin='round'/%3E%3Cpath d='M17.5 8.2C17.5 7.54 16.96 7 16.3 7H14.5C13.67 7 13 7.67 13 8.5V17C13 16.17 13.67 15.5 14.5 15.5H16.3C16.96 15.5 17.5 14.96 17.5 14.3V8.2Z' stroke='%23FFFFFF' stroke-width='1.65' stroke-linejoin='round'/%3E%3Ccircle cx='17.5' cy='6.2' r='2.2' fill='%230D9488'/%3E%3C/svg%3E" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none'%3E%3Crect x='2' y='2' width='20' height='20' rx='6' fill='%235E6AD2'/%3E%3Cpath d='M6.5 8.2C6.5 7.54 7.04 7 7.7 7H11.5C12.88 7 14 8.12 14 9.5V17C14 16.17 13.33 15.5 12.5 15.5H7.7C7.04 15.5 6.5 14.96 6.5 14.3V8.2Z' stroke='%23FFFFFF' stroke-width='1.65' stroke-linejoin='round'/%3E%3Cpath d='M17.5 8.2C17.5 7.54 16.96 7 16.3 7H14.5C13.67 7 13 7.67 13 8.5V17C13 16.17 13.67 15.5 14.5 15.5H16.3C16.96 15.5 17.5 14.96 17.5 14.3V8.2Z' stroke='%23FFFFFF' stroke-width='1.65' stroke-linejoin='round'/%3E%3Ccircle cx='17.5' cy='6.2' r='2.2' fill='%2310B981'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="redesign.css" />
 </head>
 <body>
-  <div id="app" class="app-shell app-shell-simple">
+  <div id="app" class="app-shell">
+    <!-- Left Navigation Rail -->
+    <aside id="sidebar" class="sidebar" aria-label="主导航">
+      <button id="brand-home-btn" class="brand-lockup" type="button" data-nav="timetable" title="返回我的课表">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
+            <path d="M6.5 8.2C6.5 7.54 7.04 7 7.7 7H11.5C12.88 7 14 8.12 14 9.5V17C14 16.17 13.33 15.5 12.5 15.5H7.7C7.04 15.5 6.5 14.96 6.5 14.3V8.2Z" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"/>
+            <path d="M17.5 8.2C17.5 7.54 16.96 7 16.3 7H14.5C13.67 7 13 7.67 13 8.5V17C13 16.17 13.67 15.5 14.5 15.5H16.3C16.96 15.5 17.5 14.96 17.5 14.3V8.2Z" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"/>
+            <circle cx="17.5" cy="6.2" r="2.2" fill="#10B981"/>
+          </svg>
+        </span>
+        <span class="brand-text">
+          <span class="brand-name">求是学伴</span>
+          <span class="brand-sub">ZJU Study Copilot</span>
+        </span>
+      </button>
+
+      <nav id="sidebar-nav" class="sidebar-nav" aria-label="主视图"></nav>
+
+      <div class="sidebar-section">
+        <div class="sidebar-label">最近讲次</div>
+        <div id="sidebar-shortcuts" class="sidebar-shortcuts"></div>
+      </div>
+
+      <div class="sidebar-foot">
+        <button type="button" class="cmd-trigger" id="command-trigger" aria-label="打开命令面板">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span>搜索与跳转</span>
+          <span class="kbd">⌘K</span>
+        </button>
+        <div id="sidebar-foot-nav" class="sidebar-foot-nav"></div>
+        <div id="sidebar-identity" class="sidebar-identity" data-nav="settings" role="button" tabindex="0" title="账号与设置"></div>
+      </div>
+    </aside>
+    <div id="sidebar-backdrop" class="sidebar-backdrop" hidden></div>
+
     <!-- Main Workspace Column -->
     <div class="main-column">
-      <!-- Demo Mode Banner -->
       <div id="demo-banner" class="demo-banner" hidden>
         <span>当前正在浏览虚构演示数据，仅用于体验界面与流程，不代表任何真实课程或成绩。</span>
         <button type="button" class="btn btn-secondary btn-xs" id="demo-clear-btn">清除演示数据</button>
       </div>
 
-      <!-- Top Shell: 2 destinations + settings -->
-      <header class="topbar shell-topbar" id="topbar">
-        <div class="shell-topbar-inner">
-          <button id="brand-home-btn" class="brand-lockup shell-brand" type="button" data-nav="timetable" title="返回我的课表">
-            <span class="brand-mark" aria-hidden="true">
-              <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
-                <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.12"/>
-                <path d="M6.5 8.2C6.5 7.54 7.04 7 7.7 7H11.5C12.88 7 14 8.12 14 9.5V17C14 16.17 13.33 15.5 12.5 15.5H7.7C7.04 15.5 6.5 14.96 6.5 14.3V8.2Z" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"/>
-                <path d="M17.5 8.2C17.5 7.54 16.96 7 16.3 7H14.5C13.67 7 13 7.67 13 8.5V17C13 16.17 13.67 15.5 14.5 15.5H16.3C16.96 15.5 17.5 14.96 17.5 14.3V8.2Z" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"/>
-                <circle cx="17.5" cy="6.2" r="2.2" fill="#0D9488"/>
-              </svg>
-            </span>
-            <span class="brand-text">
-              <span class="brand-name">求是学伴</span>
-              <span class="brand-sub">ZJU Study Copilot</span>
-            </span>
+      <header class="topbar app-topbar" id="topbar">
+        <button id="mobile-menu-btn" class="icon-btn mobile-menu-btn" type="button" aria-label="打开导航">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+        </button>
+        <div id="topbar-context" class="topbar-context"></div>
+        <div class="topbar-actions">
+          <button id="theme-quick-btn" class="icon-btn" type="button" data-theme-quick title="切换深浅色" aria-label="切换深浅色">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 3v1.8M12 19.2V21M4.9 4.9l1.3 1.3M17.8 17.8l1.3 1.3M3 12h1.8M19.2 12H21M4.9 19.1l1.3-1.3M17.8 6.2l1.3-1.3"/></svg>
           </button>
-
-          <nav class="shell-nav" aria-label="主视图">
-            <button type="button" class="shell-nav-btn" id="nav-timetable" data-nav="timetable">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4"/></svg>
-              <span>我的课表</span>
-            </button>
-            <button type="button" class="shell-nav-btn" id="nav-courses" data-nav="courses">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3.5 8 4.2-8 4.3-8-4.3 8-4.2Z"/><path d="m4 12 8 4.3 8-4.3M4 16.2l8 4.3 8-4.3"/></svg>
-              <span>课程资料</span>
-            </button>
-          </nav>
-
-          <div class="shell-topbar-right">
-            <span id="topbar-context" class="topbar-context"></span>
-            <button id="settings-open-btn" class="icon-btn shell-settings-btn" type="button" data-open-settings title="设置" aria-label="打开设置">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.1"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1.08-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1.08 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.14.48.55.87 1.08 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
-            </button>
-          </div>
+          <button id="command-open-btn" class="topbar-cmd" type="button" aria-label="打开命令面板">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            <span>搜索</span>
+            <span class="kbd">⌘K</span>
+          </button>
+          <button id="settings-open-btn" class="icon-btn" type="button" data-open-settings title="设置" aria-label="打开设置">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.1"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1.08-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1.08 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.14.48.55.87 1.08 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
+          </button>
         </div>
       </header>
 

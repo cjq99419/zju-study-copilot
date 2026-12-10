@@ -81,6 +81,7 @@ export function openDatabase(dataDir){
    semester TEXT NOT NULL DEFAULT '',
    campus TEXT NOT NULL DEFAULT '',
    location TEXT NOT NULL DEFAULT '',
+   description TEXT NOT NULL DEFAULT '',
    credits REAL,
    color TEXT NOT NULL DEFAULT '#1D5BBF',
    source_ids TEXT NOT NULL DEFAULT '{}', -- JSON {yjsy, zhiyun, courses}
@@ -240,6 +241,13 @@ export function openDatabase(dataDir){
  `);
 
  // 兼容旧库：新增列只在缺列时执行一次。
+ const courseColumns = new Set(
+   db.prepare('PRAGMA table_info(courses)').all().map((row) => String(row.name))
+ );
+ if (!courseColumns.has('description')) {
+   db.exec("ALTER TABLE courses ADD COLUMN description TEXT NOT NULL DEFAULT ''");
+ }
+
  const lessonColumns = new Set(
    db.prepare('PRAGMA table_info(lessons)').all().map((row) => String(row.name))
  );
