@@ -225,9 +225,25 @@ export function renderLessonMarkdown(course, lesson, assignments = []) {
     if (asrExcerpt) lines.push(`- **课堂原话摘录**：${asrExcerpt}`);
 
     const seconds = Number(field(slide, 'createdSec', 'created_sec', 'startSec', 'start_sec'));
-    const timestamp = formatReplayTimestamp(seconds);
+    const endSec = Number(field(slide, 'endSec', 'end_sec'));
+    const hasTiming = (Number.isFinite(seconds) && seconds > 0) || (Number.isFinite(endSec) && endSec > 0) || Boolean(replayUrl);
+    const timestamp = hasTiming ? formatReplayTimestamp(seconds) : '';
     if (timestamp) {
       lines.push(replayUrl ? `- [▶ ${timestamp}](${replayUrl})` : `- ▶ ${timestamp}`);
+    }
+    lines.push('');
+  }
+
+  const asrSegments = asArray(parseJsonValue(field(lesson, 'asr_json', 'asr'), [])).filter(
+    (seg) => seg && typeof seg === 'object' && toStringValue(seg.text).trim()
+  );
+  if (asrSegments.length) {
+    lines.push('## 课堂原始转写（ASR）');
+    lines.push('');
+    for (const seg of asrSegments) {
+      const startSec = Number(field(seg, 'startSec', 'start_sec'));
+      const ts = Number.isFinite(startSec) && startSec >= 0 ? formatReplayTimestamp(startSec) : '';
+      lines.push(ts ? `- [${ts}] ${toStringValue(seg.text).trim()}` : `- ${toStringValue(seg.text).trim()}`);
     }
     lines.push('');
   }
@@ -262,10 +278,15 @@ export function renderLessonMarkdown(course, lesson, assignments = []) {
     if (lectureNote) {
       lines.push(`- **本讲**：${lectureNote}`);
     }
+    const tagNames = { key: '重点', exam: '考点', question: '疑问' };
     for (const note of manualPages) {
       const page = Number(field(note, 'page')) || 0;
       const text = toStringValue(field(note, 'text'));
-      if (text) lines.push(`- **P.${page || '—'}**：${text}`);
+      const tag = tagNames[toStringValue(field(note, 'tag'))] || '';
+      if (text || tag) {
+        const prefix = tag ? `[${tag}] ` : '';
+        lines.push(`- **P.${page || '—'}**：${prefix}${text || '已标记'}`);
+      }
     }
     lines.push('');
   }

@@ -205,7 +205,51 @@ def extract_csv(path):
     return {'status': 'ready', 'format': 'csv', 'parts': chunk_lines(rows, 'CSV 行', 200)}
 
 
-def extract_pdf(path):
+def extract_pdf(path, render_dir=''):
+    # 1. 优先尝试 PyMuPDF (fitz)：中文/数学公式提取更稳，且能把每页渲染成 PNG（扫描件/纯图 PDF 也能逐页进工作台）
+    try:
+        import fitz  # type: ignore
+    except Exception:
+        fitz = None
+
+    if fitz is not None:
+        parts = []
+        try:
+            doc = fitz.open(path)
+            if render_dir:
+                os.makedirs(render_dir, exist_ok=True)
+            max_pages = min(len(doc), 120)
+            for index in range(1, max_pages + 1):
+                page = doc[index - 1]
+                try:
+                    text = (page.get_text('text') or '').strip()
+                except Exception:
+                    text = ''
+                image_file = ''
+                if render_dir:
+                    try:
+                        img_name = 'page-%d.png' % index
+                        img_path = os.path.join(render_dir, img_name)
+                        if not os.path.isfile(img_path):
+                            pix = page.get_pixmap(dpi=144)
+                            pix.save(img_path)
+                        if os.path.isfile(img_path):
+                            image_file = img_name
+                    except Exception:
+                        image_file = ''
+                if text or image_file:
+                    item = {'location': 'PDF P.%d' % index, 'text': text}
+                    if image_file:
+                        item['imageFile'] = image_file
+                    parts.append(item)
+            doc.close()
+        except Exception as error:
+            return {'status': 'error', 'error': str(error), 'parts': []}
+        if not parts:
+            return {'status': 'empty', 'error': 'PDF 无可用页面或文本', 'parts': []}
+        return {'status': 'ready', 'format': 'pdf', 'parts': parts}
+
+    # 2. 退回 pypdf / PyPDF2 纯文本提取
     reader_class = None
     try:
         from pypdf import PdfReader as reader_class  # noqa: N813
@@ -213,26 +257,44 @@ def extract_pdf(path):
         try:
             from PyPDF2 import PdfReader as reader_class  # noqa: N813
         except Exception:
-            return {
-                'status': 'unavailable',
-                'error': '未安装 pypdf，PDF 文本提取不可用',
-                'parts': [],
-            }
-    parts = []
-    try:
-        reader = reader_class(path)
-        for index, page in enumerate(reader.pages, start=1):
-            try:
-                text = (page.extract_text() or '').strip()
-            except Exception:
-                text = ''
-            if text:
-                parts.append({'location': 'PDF P.%d' % index, 'text': text})
-    except Exception as error:
-        return {'status': 'error', 'error': str(error), 'parts': []}
-    if not parts:
-        return {'status': 'empty', 'error': 'PDF 无可提取文本（可能为扫描件）', 'parts': []}
-    return {'status': 'ready', 'format': 'pdf', 'parts': parts}
+            reader_class = None
+
+    if reader_class is not None:
+        parts = []
+        try:
+            reader = reader_class(path)
+            for index, page in enumerate(reader.pages, start=1):
+                try:
+                    text = (page.extract_text() or '').strip()
+                except Exception:
+                    text = ''
+                if text:
+                    parts.append({'location': 'PDF P.%d' % index, 'text': text})
+        except Exception as error:
+            return {'status': 'error', 'error': str(error), 'parts': []}
+        if not parts:
+            return {'status': 'empty', 'error': 'PDF 无可提取文本（可能为扫描件）', 'parts': []}
+        return {'status': 'ready', 'format': 'pdf', 'parts': parts}
+
+    # 3. 退回系统 pdftotext（如 poppler）
+    pdftotext = shutil.which('pdftotext')
+    if pdftotext:
+        try:
+            proc = subprocess.run([pdftotext, path, '-'], capture_output=True, text=True, timeout=120)
+            body = (proc.stdout or '').strip()
+            if body:
+                pages = [p.strip() for p in body.split('\f') if p.strip()]
+                parts = [{'location': 'PDF P.%d' % i, 'text': p} for i, p in enumerate(pages, start=1)]
+                if parts:
+                    return {'status': 'ready', 'format': 'pdf', 'parts': parts}
+        except Exception:
+            pass
+
+    return {
+        'status': 'unavailable',
+        'error': '未安装 PyMuPDF (fitz) 或 pypdf，PDF 解析不可用',
+        'parts': [],
+    }
 
 
 def extract_text(path, extension):
@@ -296,9 +358,11 @@ def main(argv):
         emit('error', error='缺少文件路径')
     path = argv[1]
     mode = argv[2].strip().lower() if len(argv) > 2 else 'auto'
+    orig_name = argv[3].strip() if len(argv) > 3 else ''
+    render_dir = argv[4].strip() if len(argv) > 4 else ''
     if not os.path.isfile(path):
         emit('error', error='文件不存在：%s' % path)
-    extension = os.path.splitext(path)[1].lower()
+    extension = os.path.splitext(orig_name or path)[1].lower()
 
     if mode == 'ocr':
         emit(**extract_ocr(path, extension))
@@ -311,7 +375,7 @@ def main(argv):
     if extension == '.csv':
         emit(**extract_csv(path))
     if extension == '.pdf':
-        emit(**extract_pdf(path))
+        emit(**extract_pdf(path, render_dir=render_dir))
     if extension in TEXT_EXTENSIONS:
         emit(**extract_text(path, extension))
     emit('unsupported', error='不支持的文件类型：%s' % (extension or '无扩展名'))

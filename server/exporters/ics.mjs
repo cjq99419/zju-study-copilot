@@ -118,20 +118,38 @@ function localStamp(isoDate, timeOfDay) {
   return `${date.getUTCFullYear()}${pad(date.getUTCMonth() + 1)}${pad(date.getUTCDate())}T${timeStringFromMinutes(minutes)}`;
 }
 
-/** 解析周次描述，如 "1-16"、"1,3,5"、"1-8,10-16"、"第1-16周"。 */
+/** 解析周次描述，如 "1-16"、"1-16双周"、"1-16(单)"、"1,3,5"、"1-8,10-16"、"第1-16周"。 */
 export function parseWeekNumbers(spec) {
+  if (Array.isArray(spec)) {
+    const nums = spec.map((v) => Number(v)).filter((n) => Number.isInteger(n) && n >= 1);
+    return nums.length ? [...new Set(nums)].sort((a, b) => a - b) : null;
+  }
   const text = String(spec ?? '').trim();
   if (!text) return null;
   const weeks = new Set();
   for (const part of text.split(/[,，、;；\s]+/)) {
     if (!part) continue;
-    const range = part.match(/(\d+)\s*(?:[-~—至到]\s*(\d+))?/);
-    if (!range) continue;
+    const parity = /双/.test(part) ? 'even' : /单/.test(part) ? 'odd' : '';
+    const range = part.match(/(\d+)\s*(?:[-~–—至到]\s*(\d+))?/);
+    if (!range) {
+      if (parity) {
+        for (let week = 1; week <= 16; week += 1) {
+          if (parity === 'even' && week % 2 !== 0) continue;
+          if (parity === 'odd' && week % 2 !== 1) continue;
+          weeks.add(week);
+        }
+      }
+      continue;
+    }
     const start = Number(range[1]);
     const end = range[2] ? Number(range[2]) : start;
     if (!Number.isFinite(start) || !Number.isFinite(end) || start < 1) continue;
     const limit = Math.min(Math.max(start, end), start + 40);
-    for (let week = start; week <= limit; week += 1) weeks.add(week);
+    for (let week = start; week <= limit; week += 1) {
+      if (parity === 'even' && week % 2 !== 0) continue;
+      if (parity === 'odd' && week % 2 !== 1) continue;
+      weeks.add(week);
+    }
   }
   return weeks.size ? [...weeks].sort((a, b) => a - b) : null;
 }
@@ -243,8 +261,20 @@ export function exportScheduleToIcs(
     const parsed = parseIsoDate(lesson.date);
     if (!parsed) continue;
 
-    const startMinutes = parseTimeOfDay(lesson.start_time);
-    const endMinutes = parseTimeOfDay(lesson.end_time);
+    const courseSlots = readJson(course.schedule_json, []);
+    let startMinutes = parseTimeOfDay(lesson.start_time);
+    let endMinutes = parseTimeOfDay(lesson.end_time);
+    let matchedScheduleSlot = null;
+    if (startMinutes === null && Array.isArray(courseSlots) && courseSlots.length) {
+      const isoDay = parsed.date.getUTCDay() === 0 ? 7 : parsed.date.getUTCDay();
+      matchedScheduleSlot = courseSlots.find(
+        (slot) => Number(slot?.dayOfWeek) === isoDay && parseTimeOfDay(slot?.startTime) !== null
+      );
+      if (matchedScheduleSlot) {
+        startMinutes = parseTimeOfDay(matchedScheduleSlot.startTime);
+        endMinutes = parseTimeOfDay(matchedScheduleSlot.endTime);
+      }
+    }
     const summary = `${course.name} · ${lesson.title || `第 ${lesson.index_num} 讲`}`;
     const descriptionParts = [
       `课程：${course.name}`,
@@ -256,7 +286,7 @@ export function exportScheduleToIcs(
     ].filter(Boolean);
 
     if (startMinutes === null) {
-      // 只有日期没有时间：导出为全天事件，避免伪造上课时刻。
+      // 只有日期没有时间且当天无匹配排课时段：导出为全天事件，避免伪造上课时刻。
       const nextDay = addDaysUtc(parsed.date, 1);
       pushEvent(
         `lesson:${lesson.id}`,
@@ -276,15 +306,16 @@ export function exportScheduleToIcs(
     }
 
     const endResolved = endMinutes !== null && endMinutes > startMinutes ? endMinutes : startMinutes + DEFAULT_LESSON_MINUTES;
+    const dedupeKey = `session:${course.id}:${lesson.date.slice(0, 10)}:${timeStringFromMinutes(startMinutes)}`;
     pushEvent(
-      `lesson:${lesson.id}`,
+      dedupeKey,
       eventLines({
         uid: `lesson-${lesson.id}@${UID_DOMAIN}`,
         stamp,
         start: localStamp(lesson.date, startMinutes),
         end: localStamp(lesson.date, endResolved),
         summary,
-        location: lesson.location || course.location || '',
+        location: lesson.location || matchedScheduleSlot?.room || course.location || '',
         description: descriptionParts.join('\n'),
         categories: '课程'
       })
@@ -346,9 +377,10 @@ export function exportScheduleToIcs(
     }
   }
 
-  /* --- 3. 作业截止时间（带 24 小时提醒） --- */
+  /* --- 3. 作业截止时间（仅未完成项，带 24 小时提醒） --- */
   if (includeAssignments) {
     for (const assignment of assignments) {
+      if (Number(assignment.completed)) continue;
       const parsed = parseIsoDate(assignment.due_date);
       if (!parsed) continue;
       let minutes = parseTimeOfDay(assignment.due_time);

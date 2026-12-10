@@ -14,6 +14,7 @@ export const DEFAULT_APP_SETTINGS=Object.freeze({
  theme:'light', // 'light' | 'eyecare' | 'dark'
  academicYear:new Date().getFullYear(),
  academicCalendar:null,
+ localTermStart:'',
  onboardingCompleted:false,
  demoMode:false,
  timetableModel:{mode:'builtin'}, // builtin | custom (custom model stored in llm_models)

@@ -19,6 +19,40 @@ import { createSettingsStore } from './db.mjs';
 const DEMO_YEAR = new Date().getFullYear();
 const SEMESTER = `${DEMO_YEAR}-${DEMO_YEAR + 1} 秋冬`;
 const NOW = new Date().toISOString();
+const DEMO_WEEKS = Array.from({ length: 16 }, (_, idx) => idx + 1);
+
+function demoDateFromOffset(daysOffset) {
+  const d = new Date();
+  d.setHours(12, 0, 0, 0);
+  d.setDate(d.getDate() + daysOffset);
+  return d;
+}
+
+function isoDateOf(date) {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function cnMonthDay(date) {
+  return `${date.getMonth() + 1} 月 ${date.getDate()} 日`;
+}
+
+function nextWeekdayFromToday(targetIsoDay, minOffset = 3) {
+  for (let offset = minOffset; offset <= minOffset + 7; offset += 1) {
+    const candidate = demoDateFromOffset(offset);
+    const isoDay = candidate.getDay() === 0 ? 7 : candidate.getDay();
+    if (isoDay === targetIsoDay) return candidate;
+  }
+  return demoDateFromOffset(minOffset);
+}
+
+const DEMO_DUE_DS1 = demoDateFromOffset(2);
+const DEMO_DUE_DS2_WED = nextWeekdayFromToday(3, 4);
+const DEMO_DUE_MA1 = demoDateFromOffset(4);
+const DEMO_DUE_MA2 = demoDateFromOffset(7);
+const DEMO_DUE_CN1 = demoDateFromOffset(5);
 
 function json(value) {
   return JSON.stringify(value);
@@ -42,21 +76,21 @@ const DEMO_COURSES = [
     schedule: [
       {
         dayOfWeek: 2,
-        startPeriod: '1-2',
-        endPeriod: '2',
+        startPeriod: 1,
+        endPeriod: 2,
         startTime: '08:00',
         endTime: '09:35',
-        weeks: '1-16',
+        weeks: DEMO_WEEKS,
         room: '东1-201',
         termLabel: '秋冬'
       },
       {
         dayOfWeek: 4,
-        startPeriod: '1-2',
-        endPeriod: '2',
+        startPeriod: 1,
+        endPeriod: 2,
         startTime: '08:00',
         endTime: '09:35',
-        weeks: '1-16',
+        weeks: DEMO_WEEKS,
         room: '东1-201',
         termLabel: '秋冬'
       }
@@ -85,21 +119,21 @@ const DEMO_COURSES = [
     schedule: [
       {
         dayOfWeek: 1,
-        startPeriod: '3-4',
-        endPeriod: '4',
+        startPeriod: 3,
+        endPeriod: 4,
         startTime: '10:00',
         endTime: '11:35',
-        weeks: '1-16',
+        weeks: DEMO_WEEKS,
         room: '西2-105',
         termLabel: '秋冬'
       },
       {
         dayOfWeek: 3,
-        startPeriod: '3-4',
-        endPeriod: '4',
+        startPeriod: 3,
+        endPeriod: 4,
         startTime: '10:00',
         endTime: '11:35',
-        weeks: '1-16',
+        weeks: DEMO_WEEKS,
         room: '西2-105',
         termLabel: '秋冬'
       }
@@ -125,11 +159,11 @@ const DEMO_COURSES = [
     schedule: [
       {
         dayOfWeek: 5,
-        startPeriod: '6-8',
-        endPeriod: '8',
-        startTime: '14:00',
-        endTime: '16:35',
-        weeks: '1-16',
+        startPeriod: 6,
+        endPeriod: 8,
+        startTime: '13:25',
+        endTime: '15:50',
+        weeks: DEMO_WEEKS,
         room: '曹光彪 302',
         termLabel: '秋冬'
       }
@@ -273,7 +307,11 @@ const DEMO_LESSONS = [
     ],
     asr: [
       { startSec: 0, endSec: 90, text: '栈是后进先出，队列是先进先出。' },
-      { startSec: 600, endSec: 700, text: '实验报告记得附运行截图和测试数据。' }
+      {
+        startSec: 600,
+        endSec: 700,
+        text: `周三（${cnMonthDay(DEMO_DUE_DS2_WED)}）上课前把实验报告交到学在浙大，记得附运行截图和测试数据。`
+      }
     ]
   },
   {
@@ -356,8 +394,8 @@ const DEMO_LESSONS = [
     indexNum: 1,
     title: '第 1 讲 网络体系结构',
     date: `${DEMO_YEAR}-09-11`,
-    startTime: '14:00',
-    endTime: '16:35',
+    startTime: '13:25',
+    endTime: '15:50',
     location: '曹光彪 302',
     lecturer: '陈教授',
     zhiyunCourseId: 'demo-zhiyun-cs305',
@@ -395,13 +433,13 @@ const DEMO_ASSIGNMENTS = [
     lessonId: 'demo-lesson-ds-1',
     title: '作业 1：复杂度对比表',
     description: '对顺序查找、二分查找、冒泡排序分别写出最好 / 最坏 / 平均时间复杂度，并说明推导过程。',
-    dueDate: `${DEMO_YEAR}-10-12`,
+    dueDate: isoDateOf(DEMO_DUE_DS1),
     dueTime: '23:59',
-    dueText: '10 月 12 日 23:59 前提交',
+    dueText: `${cnMonthDay(DEMO_DUE_DS1)} 23:59 前提交`,
     submitMethod: '学在浙大 · PDF',
     source: 'courses',
     sourceRef: 'demo-courses-hw-1',
-    evidence: '学在浙大课程页 · 作业 1 原文：提交一份复杂度对比表，10 月 12 日 23:59 截止。',
+    evidence: `学在浙大课程页 · 作业 1 原文：提交一份复杂度对比表，${cnMonthDay(DEMO_DUE_DS1)} 23:59 截止。`,
     confidence: 'high'
   },
   {
@@ -410,13 +448,13 @@ const DEMO_ASSIGNMENTS = [
     lessonId: 'demo-lesson-ds-2',
     title: '实验报告：栈的应用',
     description: '实现括号匹配与表达式求值两个小程序，附运行截图、测试数据与复杂度分析。',
-    dueDate: `${DEMO_YEAR}-10-19`,
-    dueTime: '',
-    dueText: '下周三上课前提交实验报告',
+    dueDate: isoDateOf(DEMO_DUE_DS2_WED),
+    dueTime: '08:00',
+    dueText: `周三（${cnMonthDay(DEMO_DUE_DS2_WED)}）上课前提交实验报告`,
     submitMethod: '学在浙大 · PDF',
     source: 'asr',
-    sourceRef: '[回放 00:42:10]',
-    evidence: '第 2 讲课堂原话（00:42:10）：下周三上课前把实验报告交到学在浙大，记得附运行截图。',
+    sourceRef: '[回放 00:10:00]',
+    evidence: `第 2 讲课堂原话（00:10:00）：周三（${cnMonthDay(DEMO_DUE_DS2_WED)}）上课前把实验报告交到学在浙大，记得附运行截图和测试数据。`,
     confidence: 'high'
   },
   {
@@ -425,13 +463,13 @@ const DEMO_ASSIGNMENTS = [
     lessonId: 'demo-lesson-ma-1',
     title: '习题二：条件概率与全概率公式',
     description: '教材第 2 章习题 5、7、9、12 题，要求写出完整推导步骤。',
-    dueDate: `${DEMO_YEAR}-10-15`,
-    dueTime: '24:00',
-    dueText: '10 月 15 日 24:00 前提交',
+    dueDate: isoDateOf(DEMO_DUE_MA1),
+    dueTime: '23:59',
+    dueText: `${cnMonthDay(DEMO_DUE_MA1)} 23:59 前提交`,
     submitMethod: '作业纸拍照合并 PDF',
     source: 'courses',
     sourceRef: 'demo-courses-hw-ma-1',
-    evidence: '学在浙大课程页 · 习题二：10 月 15 日 24:00 前提交，需写完整推导。',
+    evidence: `学在浙大课程页 · 习题二：${cnMonthDay(DEMO_DUE_MA1)} 23:59 前提交，需写完整推导。`,
     confidence: 'high'
   },
   {
@@ -440,9 +478,9 @@ const DEMO_ASSIGNMENTS = [
     lessonId: 'demo-lesson-ma-1',
     title: '补充练习：贝叶斯公式',
     description: '用贝叶斯公式解释一次医学检测的阳性预测值，并讨论先验概率的影响。',
-    dueDate: `${DEMO_YEAR}-10-22`,
+    dueDate: isoDateOf(DEMO_DUE_MA2),
     dueTime: '',
-    dueText: '下次习题课带来',
+    dueText: `${cnMonthDay(DEMO_DUE_MA2)} 下次习题课带来`,
     submitMethod: '课堂纸质提交',
     source: 'asr',
     sourceRef: '[回放 01:05:30]',
@@ -455,13 +493,13 @@ const DEMO_ASSIGNMENTS = [
     lessonId: 'demo-lesson-cn-1',
     title: '作业 1：抓包分析报告',
     description: '用 Wireshark 抓取一次 HTTP 请求，分析 TCP 三次握手与 HTTP 报文首部字段。',
-    dueDate: `${DEMO_YEAR}-10-18`,
+    dueDate: isoDateOf(DEMO_DUE_CN1),
     dueTime: '23:59',
-    dueText: '10 月 18 日 23:59 前提交',
+    dueText: `${cnMonthDay(DEMO_DUE_CN1)} 23:59 前提交`,
     submitMethod: '学在浙大 · PDF',
     source: 'courses',
     sourceRef: 'demo-courses-hw-cn-1',
-    evidence: '学在浙大课程页 · 作业 1：抓包分析报告，10 月 18 日 23:59 截止。',
+    evidence: `学在浙大课程页 · 作业 1：抓包分析报告，${cnMonthDay(DEMO_DUE_CN1)} 23:59 截止。`,
     confidence: 'high'
   },
   {

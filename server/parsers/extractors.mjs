@@ -32,7 +32,13 @@ const MIME_BY_EXT=Object.freeze({
  '.png':'image/png',
  '.jpg':'image/jpeg',
  '.jpeg':'image/jpeg',
- '.webp':'image/webp'
+ '.webp':'image/webp',
+ '.mp3':'audio/mpeg',
+ '.wav':'audio/wav',
+ '.m4a':'audio/mp4',
+ '.ogg':'audio/ogg',
+ '.webm':'audio/webm',
+ '.aac':'audio/aac'
 });
 
 function httpError(message,status=400){
@@ -54,8 +60,11 @@ function normalizeParts(parts){
   }
   if(!part||typeof part!=='object')continue;
   const text=String(part.text??'').trim();
-  if(!text)continue;
-  output.push({location:String(part.location||`片段 ${output.length+1}`),text});
+  const imageFile=typeof part.imageFile==='string'?part.imageFile.trim():'';
+  if(!text&&!imageFile)continue;
+  const normalized={location:String(part.location||`片段 ${output.length+1}`),text};
+  if(imageFile)normalized.imageFile=imageFile;
+  output.push(normalized);
  }
  return output;
 }
@@ -95,9 +104,12 @@ function parseLastJson(stdout){
  return null;
 }
 
-export function runPythonExtractor(filePath,{mode='auto',python=process.env.ZSC_PYTHON||'python3',timeoutMs=180000}={}){
+export function runPythonExtractor(filePath,{mode='auto',fileName='',renderDir='',python=process.env.ZSC_PYTHON||'python3',timeoutMs=180000}={}){
  if(!existsSync(SCRIPT_PATH))throw httpError('缺少 extract.py 解析脚本',500);
- const result=spawnSync(python,[SCRIPT_PATH,filePath,mode],{
+ const cliArgs=[SCRIPT_PATH,filePath,mode];
+ if(fileName||renderDir)cliArgs.push(String(fileName||''));
+ if(renderDir)cliArgs.push(String(renderDir||''));
+ const result=spawnSync(python,cliArgs,{
   encoding:'utf8',
   timeout:timeoutMs,
   maxBuffer:64*1024*1024,
@@ -196,7 +208,7 @@ async function runWebhookParser(parser,filePath,fileName,{fetchImpl,signal}){
  return {ok:true,parts,segments:Array.isArray(payload?.segments)?payload.segments:[]};
 }
 
-export async function extractFile(filePath,fileName,{parserStore,llmStore,fetchImpl=fetch,signal,python}={}){
+export async function extractFile(filePath,fileName,{parserStore,llmStore,fetchImpl=fetch,signal,python,renderDir=''}={}){
  if(!filePath)throw httpError('缺少文件路径',400);
  if(!existsSync(filePath))throw httpError('文件不存在',404);
  const name=String(fileName||path.basename(filePath));
@@ -244,7 +256,7 @@ export async function extractFile(filePath,fileName,{parserStore,llmStore,fetchI
 
    if(parser.type==='python-office'||parser.type==='python-pdf'||parser.type==='python-ocr'){
     const mode=parser.type==='python-ocr'?'ocr':'auto';
-    const output=runPythonExtractor(filePath,{mode,python});
+    const output=runPythonExtractor(filePath,{mode,fileName:name,renderDir:parser.type==='python-pdf'?renderDir:'',python});
     const parts=normalizeParts(output.parts);
     if(output.status==='ready'&&parts.length){
      return {

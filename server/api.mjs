@@ -470,7 +470,9 @@ export function createAppApi({
       fetchImpl
     });
 
-    const preservedNotes = parseJson(lesson.notes_json, {});
+    // 重新读取最新 notes_json，防止 LLM 等待期间用户并发保存的批注被旧快照覆盖
+    const latestBeforePersist = db.prepare('SELECT notes_json FROM lessons WHERE id = ?').get(lessonId);
+    const preservedNotes = parseJson(latestBeforePersist?.notes_json ?? lesson.notes_json, {});
     const saved = persistAlignedLessonResult(db, lessonId, lesson.course_id, analysis, {
       modelUsed: model.model || model.name || ''
     });
@@ -484,7 +486,7 @@ export function createAppApi({
       new Date().toISOString(),
       lessonId
     );
-    knowledgeIndex.rebuild();
+    knowledgeIndex.upsertLesson(lessonId);
     return { saved, analysis };
   }
 
@@ -678,6 +680,60 @@ export function createAppApi({
     });
   });
 
+  function visibleSearchScope(includeDemo = false) {
+    const allCourses = db.prepare('SELECT id, is_demo FROM courses').all();
+    const hasReal = allCourses.some((c) => Number(c.is_demo) === 0);
+    const visibleCourseIds = new Set();
+    const visibleLessonIds = new Set();
+    for (const c of allCourses) {
+      if (hasReal && !includeDemo && Number(c.is_demo) === 1) continue;
+      visibleCourseIds.add(c.id);
+      for (const l of visibleLessons(c.id)) visibleLessonIds.add(l.id);
+    }
+    return { visibleCourseIds, visibleLessonIds };
+  }
+
+  route('GET', /^\/api\/search$/, async ({ res, url }) => {
+    const query = text(url.searchParams.get('q'));
+    if (!query) {
+      sendJson(res, 200, { ok: true, query: '', results: [], total: 0 });
+      return;
+    }
+    const courseIds = (url.searchParams.get('courseIds') || url.searchParams.get('courseId') || '')
+      .split(',')
+      .map((item) => item.trim())
+      .filter(Boolean);
+    const docTypes = (url.searchParams.get('docTypes') || '')
+      .split(',')
+      .map((item) => item.trim())
+      .filter(Boolean);
+    const includeDemo = booleanFlag(url.searchParams.get('includeDemo'), false);
+    const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || 24, 1), 60);
+    const { visibleCourseIds, visibleLessonIds } = visibleSearchScope(includeDemo);
+    const allowedCourses = courseIds.length
+      ? courseIds.filter((id) => visibleCourseIds.has(id))
+      : [...visibleCourseIds];
+    if (!allowedCourses.length) {
+      sendJson(res, 200, { ok: true, query, results: [], total: 0 });
+      return;
+    }
+    const found = knowledgeIndex.search({
+      query,
+      courseIds: allowedCourses,
+      docTypes,
+      limit: Math.min(limit * 2, 50)
+    });
+    const results = found.results
+      .filter((item) => {
+        if (item.courseId && !visibleCourseIds.has(item.courseId)) return false;
+        if (item.lessonId && !visibleLessonIds.has(item.lessonId)) return false;
+        return true;
+      })
+      .slice(0, limit)
+      .map(({ body: _omitBody, ...rest }) => rest);
+    sendJson(res, 200, { ok: true, query: found.query, results, total: results.length });
+  });
+
   route('GET', /^\/api\/zhiyun\/search$/, async ({ res, url }) => {
     const courseId = text(url.searchParams.get('courseId'));
     const course = requireCourse(courseId);
@@ -743,6 +799,7 @@ export function createAppApi({
     }
     settingsStore.update({
       academicCalendar: null,
+      localTermStart: '',
       timetableImport: null,
       onboardingCompleted: false,
       demoMode: false
@@ -1177,6 +1234,11 @@ export function createAppApi({
     if (!Number.isFinite(indexNum) || indexNum <= 0) indexNum = maxIndex + 1;
     indexNum = Math.round(indexNum);
 
+    const replayUrlRaw = text(body.replayUrl ?? body.replay_url);
+    if (replayUrlRaw && !/^https?:\/\//i.test(replayUrlRaw)) {
+      throw httpError('回放链接必须以 http:// 或 https:// 开头', 400);
+    }
+
     const lessonId = `lesson_${randomUUID().slice(0, 12)}`;
     const timestamp = nowIso();
     db.prepare(
@@ -1198,11 +1260,11 @@ export function createAppApi({
       text(body.lecturer),
       text(body.zhiyunCourseId ?? body.zhiyun_course_id),
       text(body.zhiyunSubId ?? body.zhiyun_sub_id),
-      text(body.replayUrl ?? body.replay_url),
+      replayUrlRaw,
       timestamp
     );
 
-    knowledgeIndex.rebuild();
+    knowledgeIndex.upsertLesson(lessonId);
     const row = db.prepare('SELECT * FROM lessons WHERE id = ?').get(lessonId);
     sendJson(res, 200, { lesson: mapLesson(row) });
   });
@@ -1240,29 +1302,251 @@ export function createAppApi({
   });
 
   route('POST', /^\/api\/lessons\/([^/]+)\/annotations$/, async ({ req, res, params }) => {
-    const lesson = requireLesson(decodeSegment(params[0]));
+    const lessonId = decodeSegment(params[0]);
     const body = await readJson(req);
-    const page = Number(body.page);
-    const bodyText = text(body.text).slice(0, 4000);
-    const notes = parseJson(lesson.notes_json, {});
-    const manual = notes && typeof notes.manual === 'object' && notes.manual ? notes.manual : {};
-    const pageNotes = Array.isArray(manual.pageNotes) ? manual.pageNotes : [];
-    if (Number.isFinite(page) && page > 0) {
-      const next = pageNotes.filter((item) => Number(item.page) !== page);
-      if (bodyText) next.push({ page, text: bodyText, updatedAt: new Date().toISOString() });
-      manual.pageNotes = next.sort((a, b) => Number(a.page) - Number(b.page));
-    } else {
-      manual.lectureNote = bodyText;
+    const hasPage = body.page !== undefined && body.page !== null && String(body.page).trim() !== '';
+    const page = hasPage ? Number(body.page) : null;
+    if (hasPage && (!Number.isInteger(page) || page < 1)) {
+      throw httpError('page 必须是正整数', 400);
     }
-    manual.updatedAt = new Date().toISOString();
-    notes.manual = manual;
-    db.prepare('UPDATE lessons SET notes_json = ?, updated_at = ? WHERE id = ?').run(
-      JSON.stringify(notes),
-      new Date().toISOString(),
-      lesson.id
-    );
-    const updated = db.prepare('SELECT * FROM lessons WHERE id = ?').get(lesson.id);
-    sendJson(res, 200, { ok: true, lesson: mapLesson(updated), manual });
+    const hasText = Object.prototype.hasOwnProperty.call(body, 'text');
+    const hasTag = Object.prototype.hasOwnProperty.call(body, 'tag');
+    if (!hasText && !hasTag) {
+      throw httpError('至少需要提供 text 或 tag 字段', 400);
+    }
+    const bodyText = hasText ? text(body.text).slice(0, 4000) : null;
+    const allowedTags = new Set(['', 'key', 'exam', 'question']);
+    let tagValue = null;
+    if (hasTag) {
+      const rawTag = String(body.tag ?? '').trim();
+      if (!allowedTags.has(rawTag)) {
+        throw httpError('无效的页面标记类型，仅支持 key / exam / question 或空值', 400);
+      }
+      tagValue = rawTag;
+    }
+
+    let changed = false;
+    let manual = {};
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const lesson = requireLesson(lessonId);
+      const slides = parseJson(lesson.slides_json, []);
+      if (hasPage && Array.isArray(slides) && slides.length > 0) {
+        const knownPages = new Set(slides.map((s) => Number(s && s.page)).filter(Number.isFinite));
+        if (knownPages.size > 0 && !knownPages.has(page)) {
+          throw httpError(`第 ${page} 页不存在于本讲课件中`, 400);
+        }
+      }
+      const notes = parseJson(lesson.notes_json, {});
+      manual = notes && typeof notes.manual === 'object' && notes.manual ? { ...notes.manual } : {};
+      const pageNotes = Array.isArray(manual.pageNotes) ? manual.pageNotes.slice() : [];
+      if (hasPage) {
+        const existing = pageNotes.find((item) => Number(item.page) === page) || {};
+        const prevText = String(existing.text || '');
+        const prevTag = String(existing.tag || '');
+        const nextText = bodyText !== null ? bodyText : prevText;
+        const nextTag = tagValue !== null ? tagValue : prevTag;
+        if (nextText !== prevText || nextTag !== prevTag) {
+          changed = true;
+          const next = pageNotes.filter((item) => Number(item.page) !== page);
+          if (nextText || nextTag) {
+            next.push({ page, text: nextText, tag: nextTag, updatedAt: new Date().toISOString() });
+          }
+          manual.pageNotes = next.sort((a, b) => Number(a.page) - Number(b.page));
+        }
+      } else if (bodyText !== null) {
+        const prevLecture = String(manual.lectureNote || '');
+        if (bodyText !== prevLecture) {
+          changed = true;
+          manual.lectureNote = bodyText;
+        }
+      }
+      if (changed) {
+        manual.updatedAt = new Date().toISOString();
+        notes.manual = manual;
+        db.prepare('UPDATE lessons SET notes_json = ?, updated_at = ? WHERE id = ?').run(
+          JSON.stringify(notes),
+          new Date().toISOString(),
+          lesson.id
+        );
+      }
+      db.exec('COMMIT');
+    } catch (error) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        /* 事务已结束 */
+      }
+      throw error;
+    }
+
+    if (changed) {
+      knowledgeIndex.upsertLesson(lessonId);
+    }
+    const updated = db.prepare('SELECT * FROM lessons WHERE id = ?').get(lessonId);
+    sendJson(res, 200, { ok: true, changed, lesson: mapLesson(updated), manual });
+  });
+
+  route('POST', /^\/api\/lessons\/([^/]+)\/asr-page$/, async ({ req, res, params }) => {
+    const lessonId = decodeSegment(params[0]);
+    const body = await readJson(req);
+    const segIndex = Number(body.index);
+    if (!Number.isInteger(segIndex) || segIndex < 0) {
+      throw httpError('字幕段序号必须为非负整数', 400);
+    }
+    const rawPage = body.page;
+    const clearPage = rawPage === null || rawPage === undefined || rawPage === '' || rawPage === 0;
+    const targetPage = clearPage ? null : Number(rawPage);
+    if (!clearPage && (!Number.isInteger(targetPage) || targetPage <= 0)) {
+      throw httpError('目标页码必须为正整数或留空', 400);
+    }
+
+    let changed = false;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const lesson = requireLesson(lessonId);
+      const slides = parseJson(lesson.slides_json, []);
+      const asr = parseJson(lesson.asr_json, []);
+      if (!Array.isArray(asr) || segIndex >= asr.length) {
+        throw httpError('指定的字幕段不存在', 404);
+      }
+      if (!clearPage) {
+        const validPages = new Set(
+          (Array.isArray(slides) ? slides : []).map((s) => Number(s?.page)).filter((n) => Number.isInteger(n) && n > 0)
+        );
+        if (validPages.size && !validPages.has(targetPage)) {
+          throw httpError(`第 ${targetPage} 页不存在`, 400);
+        }
+      }
+      const prev = asr[segIndex]?.page ?? null;
+      if (prev !== targetPage) {
+        asr[segIndex] = { ...asr[segIndex], page: targetPage };
+        changed = true;
+        db.prepare('UPDATE lessons SET asr_json = ?, updated_at = ? WHERE id = ?').run(
+          JSON.stringify(asr),
+          nowIso(),
+          lessonId
+        );
+      }
+      db.exec('COMMIT');
+    } catch (error) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        /* 事务已结束 */
+      }
+      throw error;
+    }
+
+    if (changed) {
+      knowledgeIndex.upsertLesson(lessonId);
+    }
+    const updated = db.prepare('SELECT * FROM lessons WHERE id = ?').get(lessonId);
+    sendJson(res, 200, { ok: true, changed, lesson: mapLesson(updated) });
+  });
+
+  function tokenizeForMatch(input) {
+    const raw = String(input || '').toLowerCase().normalize('NFKC');
+    const tokens = new Set();
+    const segments = raw.match(/[\u4e00-\u9fff]+|[a-z0-9_]+/g) || [];
+    for (const seg of segments) {
+      if (/^[\u4e00-\u9fff]+$/.test(seg)) {
+        if (seg.length === 1) continue;
+        for (let i = 0; i < seg.length - 1; i += 1) tokens.add(seg.slice(i, i + 2));
+      } else if (seg.length >= 2) {
+        tokens.add(seg);
+      }
+    }
+    return tokens;
+  }
+
+  function autoBindAsrToSlides(slides, asr, { mode = 'keyword', overwrite = false } = {}) {
+    if (!Array.isArray(slides) || !slides.length || !Array.isArray(asr) || !asr.length) {
+      return { boundCount: 0, asr };
+    }
+    const orderedSlides = slides
+      .map((s) => ({
+        page: Number(s?.page),
+        tokens: tokenizeForMatch(
+          `${s?.title || ''} ${(Array.isArray(s?.pptBullets) ? s.pptBullets : []).join(' ')}`
+        )
+      }))
+      .filter((s) => Number.isInteger(s.page) && s.page > 0);
+    if (!orderedSlides.length) return { boundCount: 0, asr };
+
+    let boundCount = 0;
+    const nextAsr = asr.map((seg, idx) => {
+      const hasPage = Number.isInteger(Number(seg?.page)) && Number(seg.page) > 0;
+      if (hasPage && !overwrite) return seg;
+
+      if (mode === 'distribute') {
+        const slot = Math.min(
+          orderedSlides.length - 1,
+          Math.floor((idx * orderedSlides.length) / asr.length)
+        );
+        const targetPage = orderedSlides[slot].page;
+        if (seg?.page !== targetPage) boundCount += 1;
+        return { ...seg, page: targetPage };
+      }
+
+      const segTokens = tokenizeForMatch(seg?.text || '');
+      if (!segTokens.size) return seg;
+      let bestPage = null;
+      let bestScore = 0;
+      for (const slide of orderedSlides) {
+        let score = 0;
+        for (const tok of segTokens) {
+          if (slide.tokens.has(tok)) score += /^[a-z0-9_]{3,}$/.test(tok) ? 2 : 1;
+        }
+        if (score > bestScore) {
+          bestScore = score;
+          bestPage = slide.page;
+        }
+      }
+      if (bestPage && bestScore >= 2) {
+        if (seg?.page !== bestPage) boundCount += 1;
+        return { ...seg, page: bestPage };
+      }
+      return seg;
+    });
+
+    return { boundCount, asr: nextAsr };
+  }
+
+  route('POST', /^\/api\/lessons\/([^/]+)\/asr-auto-bind$/, async ({ req, res, params }) => {
+    const lessonId = decodeSegment(params[0]);
+    const body = await readJson(req);
+    const mode = body.mode === 'distribute' ? 'distribute' : 'keyword';
+    const overwrite = Boolean(body.overwrite);
+    let boundCount = 0;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const lesson = requireLesson(lessonId);
+      const slides = parseJson(lesson.slides_json, []);
+      const asr = parseJson(lesson.asr_json, []);
+      const result = autoBindAsrToSlides(slides, asr, { mode, overwrite });
+      boundCount = result.boundCount;
+      if (boundCount > 0) {
+        db.prepare('UPDATE lessons SET asr_json = ?, updated_at = ? WHERE id = ?').run(
+          JSON.stringify(result.asr),
+          nowIso(),
+          lessonId
+        );
+      }
+      db.exec('COMMIT');
+    } catch (error) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        /* 事务已结束 */
+      }
+      throw error;
+    }
+    if (boundCount > 0) {
+      knowledgeIndex.upsertLesson(lessonId);
+    }
+    const updated = db.prepare('SELECT * FROM lessons WHERE id = ?').get(lessonId);
+    sendJson(res, 200, { ok: true, boundCount, mode, lesson: mapLesson(updated) });
   });
 
   route('GET', /^\/api\/lessons\/([^/]+)$/, async ({ res, params }) => {
@@ -1404,6 +1688,153 @@ export function createAppApi({
     sendJson(res, 200, { ok: true });
   });
 
+  function slidesFromLocalParts(fileName, parts, { sha256 = '' } = {}) {
+    const ext = path.extname(String(fileName || '')).toLowerCase();
+    const baseName = path.basename(String(fileName || ''), ext) || '本地资料';
+    const rawParts = Array.isArray(parts) ? parts : [];
+    if (!rawParts.length) return [];
+
+    // Markdown / 纯文本按二级/一级标题自动拆页，形成可直接逐页批注的讲义卡片
+    if (ext === '.md' || ext === '.markdown' || ext === '.txt') {
+      const fullText = rawParts
+        .map((part) => String(part?.text || '').trim())
+        .filter(Boolean)
+        .join('\n\n');
+      const lines = fullText.split(/\r?\n/);
+      const sections = [];
+      let current = { title: '', bullets: [] };
+      const pushCurrent = () => {
+        if (current.title || current.bullets.length) {
+          sections.push({
+            title: current.title || baseName,
+            bullets: current.bullets.length ? current.bullets : [current.title]
+          });
+        }
+      };
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line) continue;
+        const heading = line.match(/^#{1,3}\s+(.+)$/);
+        if (heading) {
+          pushCurrent();
+          current = { title: heading[1].trim(), bullets: [] };
+          continue;
+        }
+        const cleaned = line.replace(/^[-*•]\s+/, '').trim();
+        if (cleaned) current.bullets.push(cleaned);
+      }
+      pushCurrent();
+      if (sections.length) {
+        return sections.map((sec, idx) => ({
+          page: idx + 1,
+          title: sec.title,
+          imgUrl: '',
+          localPath: '',
+          createdSec: 0,
+          endSec: 0,
+          tags: [],
+          pptBullets: sec.bullets.slice(0, 40),
+          asrExcerpt: ''
+        }));
+      }
+    }
+
+    return rawParts
+      .map((part, idx) => {
+        const body = String(part?.text || '').trim();
+        const imageFile = typeof part?.imageFile === 'string' ? part.imageFile.trim() : '';
+        if (!body && !imageFile) return null;
+        const bullets = body
+          ? body
+              .split(/\r?\n/)
+              .map((line) => line.replace(/^[-*•]\s+/, '').trim())
+              .filter(Boolean)
+              .slice(0, 40)
+          : [];
+        const loc = String(part?.location || '').trim();
+        const firstLine = bullets.find((line) => line.length >= 2 && line.length <= 42) || '';
+        const title =
+          ext === '.pdf' && firstLine
+            ? firstLine
+            : loc && loc !== '文本'
+              ? `${baseName} · ${loc}`
+              : `${baseName} · 第 ${idx + 1} 页`;
+        const imgUrl =
+          sha256 && /^[a-f0-9]{64}$/.test(sha256) && /^page-\d+\.png$/.test(imageFile)
+            ? `/api/files/pdf-pages/${sha256}/${imageFile}`
+            : '';
+        return {
+          page: idx + 1,
+          title,
+          imgUrl,
+          localPath: '',
+          createdSec: 0,
+          endSec: 0,
+          tags: [],
+          pptBullets: bullets,
+          asrExcerpt: ''
+        };
+      })
+      .filter(Boolean);
+  }
+
+  function hydrateLessonFromUpload(lessonId, fileName, extraction, { sha256 = '' } = {}) {
+    if (!lessonId) return null;
+    const lesson = db.prepare('SELECT * FROM lessons WHERE id = ?').get(lessonId);
+    if (!lesson) return null;
+    const segments = Array.isArray(extraction?.segments) ? extraction.segments : [];
+    const parts = Array.isArray(extraction?.parts) ? extraction.parts : [];
+    let slides = parseJson(lesson.slides_json, []);
+    if (!Array.isArray(slides)) slides = [];
+    let asr = parseJson(lesson.asr_json, []);
+    if (!Array.isArray(asr)) asr = [];
+    let pptStatus = lesson.ppt_status || 'none';
+    let asrStatus = lesson.asr_status || 'none';
+    let changed = false;
+
+    if (segments.length) {
+      const seen = new Set(asr.map((seg) => `${Math.round(Number(seg?.startSec) || 0)}|${String(seg?.text || '').trim()}`));
+      for (const seg of segments) {
+        const body = String(seg?.text || '').trim();
+        if (!body) continue;
+        const startSec = Number.isFinite(Number(seg.startSec)) ? Number(seg.startSec) : 0;
+        const endSec = Number.isFinite(Number(seg.endSec)) ? Number(seg.endSec) : startSec;
+        const key = `${Math.round(startSec)}|${body}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        asr.push({ startSec, endSec, text: body, source: 'local' });
+        changed = true;
+      }
+      asr.sort((a, b) => (Number(a.startSec) || 0) - (Number(b.startSec) || 0));
+      if (asr.length) asrStatus = 'ready';
+    } else if (parts.length) {
+      const nextSlides = slidesFromLocalParts(fileName, parts, { sha256 });
+      if (nextSlides.length) {
+        const basePage = slides.reduce((max, item) => Math.max(max, Number(item?.page) || 0), 0);
+        for (let i = 0; i < nextSlides.length; i += 1) {
+          slides.push({ ...nextSlides[i], page: basePage + i + 1 });
+        }
+        pptStatus = 'ready';
+        changed = true;
+      }
+    }
+
+    if (slides.length && asr.length) {
+      const autoBound = autoBindAsrToSlides(slides, asr, { mode: 'keyword', overwrite: false });
+      if (autoBound.boundCount > 0) {
+        asr = autoBound.asr;
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      db.prepare(
+        'UPDATE lessons SET slides_json = ?, asr_json = ?, ppt_status = ?, asr_status = ?, updated_at = ? WHERE id = ?'
+      ).run(JSON.stringify(slides), JSON.stringify(asr), pptStatus, asrStatus, nowIso(), lessonId);
+    }
+    return db.prepare('SELECT * FROM lessons WHERE id = ?').get(lessonId);
+  }
+
   route('POST', /^\/api\/courses\/([^/]+)\/materials$/, async ({ req, res, params }) => {
     const course = requireCourse(decodeSegment(params[0]));
     const body = await readJson(req, MATERIAL_BODY_LIMIT);
@@ -1464,13 +1895,28 @@ export function createAppApi({
       writeFileSync(filePath, buffer, { mode: 0o600 });
     }
 
-    const extraction = await extractFile(filePath, name, {
-      parserStore,
-      llmStore,
-      fetchImpl
-    });
+    const extLower = path.extname(name).toLowerCase();
+    const isAudioUpload = new Set(['.mp3', '.wav', '.m4a', '.ogg', '.webm', '.aac']).has(extLower);
+    const isPdfUpload = extLower === '.pdf';
+    const pdfRenderDir = isPdfUpload ? path.join(resolvedDataDir, 'pdf-pages', sha256) : '';
+    const extraction = isAudioUpload
+      ? { status: 'ready', parserId: 'local-audio', parts: [], segments: [] }
+      : await extractFile(filePath, name, {
+          parserStore,
+          llmStore,
+          fetchImpl,
+          renderDir: pdfRenderDir
+        });
     const parts = Array.isArray(extraction?.parts) ? extraction.parts : [];
-    const parseStatus = extraction?.status === 'ready' ? 'ready' : 'unavailable';
+    const segments = Array.isArray(extraction?.segments) ? extraction.segments : [];
+    const parseStatus =
+      isAudioUpload || (extraction?.status === 'ready' && (parts.length > 0 || segments.length > 0))
+        ? 'ready'
+        : 'unavailable';
+    const parseError =
+      parseStatus === 'ready'
+        ? ''
+        : String(extraction?.failures?.[0]?.error || extraction?.warnings?.[0] || '未能解析出页面或正文').trim();
     const materialId = `material_${randomUUID().slice(0, 12)}`;
     const mimeType = text(body.mimeType) || guessMime(name);
     const timestamp = nowIso();
@@ -1495,6 +1941,11 @@ export function createAppApi({
       timestamp
     );
 
+    let hydratedLesson = null;
+    if (lessonId && body.importToLesson !== false) {
+      hydratedLesson = hydrateLessonFromUpload(lessonId, name, extraction, { sha256 });
+    }
+
     knowledgeIndex.rebuild();
 
     if (body.autoAlign === true && lessonId) {
@@ -1508,14 +1959,219 @@ export function createAppApi({
     }
 
     const row = db.prepare('SELECT * FROM materials WHERE id = ?').get(materialId);
-    const lessonRow = createdLesson
-      ? db.prepare('SELECT * FROM lessons WHERE id = ?').get(createdLesson.id)
+    const targetLessonId = createdLesson?.id || hydratedLesson?.id || '';
+    const lessonRow = targetLessonId
+      ? db.prepare('SELECT * FROM lessons WHERE id = ?').get(targetLessonId)
       : null;
     sendJson(res, 200, {
       ok: true,
       material: mapMaterial(row),
+      ...(parseError ? { parseError } : {}),
       ...(lessonRow ? { lesson: mapLesson(lessonRow) } : {})
     });
+  });
+
+  route('GET', /^\/api\/files\/pdf-pages\/([a-f0-9]{64})\/(page-\d+\.png)$/, async ({ res, params }) => {
+    const hash = params[0];
+    const pageFile = params[1];
+    const pagesRoot = path.resolve(resolvedDataDir, 'pdf-pages');
+    const targetPath = path.resolve(pagesRoot, hash, pageFile);
+    if (!targetPath.startsWith(`${pagesRoot}${path.sep}`) || !existsSync(targetPath)) {
+      throw httpError('页面图片不存在', 404);
+    }
+    const stat = statSync(targetPath);
+    if (!stat.isFile()) throw httpError('页面图片不可读取', 404);
+    res.writeHead(200, {
+      'Content-Type': 'image/png',
+      'Content-Length': stat.size,
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'private, max-age=86400'
+    });
+    const stream = createReadStream(targetPath);
+    stream.on('error', () => {
+      try {
+        res.destroy();
+      } catch {
+        /* 已关闭 */
+      }
+    });
+    stream.pipe(res);
+  });
+
+  route('GET', /^\/api\/materials\/([^/]+)\/stream$/, async ({ req, res, params }) => {
+    const material = db
+      .prepare('SELECT * FROM materials WHERE id = ?')
+      .get(decodeSegment(params[0]));
+    if (!material) throw httpError('材料不存在', 404);
+    const localPath = text(material.local_path);
+    if (!localPath || !existsSync(localPath)) throw httpError('本地音频文件不存在', 404);
+    const stat = statSync(localPath);
+    if (!stat.isFile()) throw httpError('本地文件不可读取', 404);
+    const total = stat.size;
+    const contentType = material.mime_type || guessMime(material.name) || 'application/octet-stream';
+    const rangeHeader = String(req.headers.range || '').trim();
+    const rangeMatch = rangeHeader.match(/^bytes=(\d*)-(\d*)$/);
+    if (rangeMatch) {
+      const start = rangeMatch[1] ? Number(rangeMatch[1]) : 0;
+      const end = rangeMatch[2] ? Math.min(Number(rangeMatch[2]), total - 1) : total - 1;
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start > end || start >= total) {
+        res.writeHead(416, { 'Content-Range': `bytes */${total}` });
+        res.end();
+        return;
+      }
+      res.writeHead(206, {
+        'Content-Type': contentType,
+        'Content-Range': `bytes ${start}-${end}/${total}`,
+        'Accept-Ranges': 'bytes',
+        'Content-Length': end - start + 1,
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'no-store'
+      });
+      createReadStream(localPath, { start, end }).pipe(res);
+      return;
+    }
+    res.writeHead(200, {
+      'Content-Type': contentType,
+      'Accept-Ranges': 'bytes',
+      'Content-Length': total,
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'no-store'
+    });
+    createReadStream(localPath).pipe(res);
+  });
+
+  route('GET', /^\/api\/demo\/audio\/([^/]+)$/, async ({ req, res, params }) => {
+    const lessonId = decodeSegment(params[0]);
+    const lesson = db.prepare('SELECT * FROM lessons WHERE id = ?').get(lessonId);
+    if (!lesson) throw httpError('课次不存在', 404);
+    const course = db.prepare('SELECT is_demo FROM courses WHERE id = ?').get(lesson.course_id);
+    if (!course || !course.is_demo) throw httpError('仅示例课次提供演示音轨', 404);
+
+    // 按需生成 8kHz 8-bit mono WAV 字节范围（内存占用极小），在各 ASR 时间点给出柔和提示音，用于演示时间戳跳转播放
+    const sampleRate = 8000;
+    const asr = parseJson(lesson.asr_json, []);
+    const markers = (Array.isArray(asr) ? asr : [])
+      .map((s) => Number(s?.startSec))
+      .filter((n) => Number.isFinite(n) && n >= 0);
+    const maxSec = Math.max(
+      60,
+      ...(Array.isArray(asr) ? asr.map((s) => Number(s?.endSec ?? s?.startSec) || 0) : []),
+      725
+    );
+    const durationSec = Math.min(Math.ceil(maxSec), 900);
+    const dataLength = durationSec * sampleRate;
+    const totalLength = 44 + dataLength;
+
+    const header = Buffer.alloc(44);
+    header.write('RIFF', 0);
+    header.writeUInt32LE(36 + dataLength, 4);
+    header.write('WAVE', 8);
+    header.write('fmt ', 12);
+    header.writeUInt32LE(16, 16);
+    header.writeUInt16LE(1, 20); // PCM
+    header.writeUInt16LE(1, 22); // mono
+    header.writeUInt32LE(sampleRate, 24);
+    header.writeUInt32LE(sampleRate, 28);
+    header.writeUInt16LE(1, 32);
+    header.writeUInt16LE(8, 34); // 8-bit unsigned
+    header.write('data', 36);
+    header.writeUInt32LE(dataLength, 40);
+
+    const buildSlice = (startByte, endByte) => {
+      const len = endByte - startByte + 1;
+      const buf = Buffer.alloc(len);
+      for (let i = 0; i < len; i += 1) {
+        const pos = startByte + i;
+        if (pos < 44) {
+          buf[i] = header[pos];
+          continue;
+        }
+        const sampleIdx = pos - 44;
+        const t = sampleIdx / sampleRate;
+        let amp = 0;
+        // 在每个 ASR 段落起始的 2.2 秒内播放柔和三和弦提示音，便于听觉确认时间点切换
+        for (let mIdx = 0; mIdx < markers.length; mIdx += 1) {
+          const dt = t - markers[mIdx];
+          if (dt >= 0 && dt < 2.2) {
+            const baseFreq = 392 + (mIdx % 3) * 66;
+            const env = Math.sin((Math.PI * dt) / 2.2) * 0.45;
+            amp += env * (Math.sin(2 * Math.PI * baseFreq * t) + 0.5 * Math.sin(2 * Math.PI * baseFreq * 1.25 * t));
+            break;
+          }
+        }
+        if (amp === 0) {
+          // 轻微背景底音，表明播放器处于连续播放状态
+          amp = 0.04 * Math.sin(2 * Math.PI * 220 * t);
+        }
+        buf[i] = Math.max(0, Math.min(255, Math.round(128 + amp * 52)));
+      }
+      return buf;
+    };
+
+    const rangeHeader = String(req.headers.range || '').trim();
+    const rangeMatch = rangeHeader.match(/^bytes=(\d*)-(\d*)$/);
+    if (rangeMatch) {
+      const start = rangeMatch[1] ? Number(rangeMatch[1]) : 0;
+      const end = rangeMatch[2]
+        ? Math.min(Number(rangeMatch[2]), totalLength - 1)
+        : Math.min(start + 131071, totalLength - 1);
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start > end || start >= totalLength) {
+        res.writeHead(416, { 'Content-Range': `bytes */${totalLength}` });
+        res.end();
+        return;
+      }
+      const chunk = buildSlice(start, end);
+      res.writeHead(206, {
+        'Content-Type': 'audio/wav',
+        'Content-Range': `bytes ${start}-${end}/${totalLength}`,
+        'Accept-Ranges': 'bytes',
+        'Content-Length': chunk.length,
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'no-store'
+      });
+      res.end(chunk);
+      return;
+    }
+    res.writeHead(200, {
+      'Content-Type': 'audio/wav',
+      'Accept-Ranges': 'bytes',
+      'Content-Length': totalLength,
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'no-store'
+    });
+    const chunkSize = 65536;
+    for (let offset = 0; offset < totalLength; offset += chunkSize) {
+      const end = Math.min(offset + chunkSize - 1, totalLength - 1);
+      res.write(buildSlice(offset, end));
+    }
+    res.end();
+  });
+
+  route('DELETE', /^\/api\/materials\/([^/]+)$/, async ({ res, params }) => {
+    const id = decodeSegment(params[0]);
+    const material = db.prepare('SELECT * FROM materials WHERE id = ?').get(id);
+    if (!material) throw httpError('材料不存在', 404);
+    db.prepare('DELETE FROM materials WHERE id = ?').run(id);
+
+    // 仅当没有其他材料引用同一份内容哈希且位于 data/files/ 内时才清理磁盘文件
+    const sha256 = text(material.sha256);
+    const localPath = text(material.local_path);
+    if (sha256 && localPath) {
+      const remaining = Number(
+        db.prepare('SELECT COUNT(*) AS c FROM materials WHERE sha256 = ?').get(sha256)?.c
+      ) || 0;
+      const filesDir = path.resolve(resolvedDataDir, 'files');
+      const resolvedLocal = path.resolve(localPath);
+      if (remaining === 0 && resolvedLocal.startsWith(`${filesDir}${path.sep}`) && existsSync(resolvedLocal)) {
+        try {
+          rmSync(resolvedLocal, { force: true });
+        } catch {
+          /* 忽略清理失败 */
+        }
+      }
+    }
+    knowledgeIndex.rebuild();
+    sendJson(res, 200, { ok: true, deletedId: id });
   });
 
   route('GET', /^\/api\/materials\/([^/]+)\/download$/, async ({ res, params }) => {
@@ -1629,19 +2285,36 @@ export function createAppApi({
   });
 
   route('GET', /^\/api\/export\/ics$/, async ({ res, url }) => {
-    const courseIds = (url.searchParams.get('courseId') || url.searchParams.get('courseIds') || '')
+    const requestedCourseIds = (url.searchParams.get('courseId') || url.searchParams.get('courseIds') || '')
       .split(',')
       .map((item) => item.trim())
       .filter(Boolean);
+    let courseIds = requestedCourseIds;
+    if (!courseIds.length) {
+      const realCourses = db.prepare('SELECT id FROM courses WHERE is_demo = 0').all().map((r) => String(r.id));
+      if (realCourses.length) courseIds = realCourses;
+    }
     const includeAssignments = url.searchParams.has('includeAssignments')
       ? booleanFlag(url.searchParams.get('includeAssignments'), true)
       : true;
-    const currentTermStart = String(
-      settingsStore.getAll()?.academicCalendar?.currentTerm?.startDate || ''
-    ).trim();
-    const termStartDates = /^\d{4}-\d{2}-\d{2}$/.test(currentTermStart)
-      ? { '*': currentTermStart }
-      : {};
+    const allSettings = settingsStore.getAll() || {};
+    const currentTermStart = String(allSettings?.academicCalendar?.currentTerm?.startDate || '').trim();
+    const localTermStart = String(allSettings?.localTermStart || '').trim();
+    const fallbackMonday = (() => {
+      const now = new Date();
+      const offset = (now.getDay() + 6) % 7;
+      const mon = new Date(now.getFullYear(), now.getMonth(), now.getDate() - offset);
+      const y = mon.getFullYear();
+      const m = String(mon.getMonth() + 1).padStart(2, '0');
+      const d = String(mon.getDate()).padStart(2, '0');
+      return `${y}-${m}-${d}`;
+    })();
+    const resolvedTermStart = /^\d{4}-\d{2}-\d{2}$/.test(currentTermStart)
+      ? currentTermStart
+      : /^\d{4}-\d{2}-\d{2}$/.test(localTermStart)
+        ? localTermStart
+        : fallbackMonday;
+    const termStartDates = { '*': resolvedTermStart };
     const ics = exportScheduleToIcs(db, { courseIds, includeAssignments, termStartDates });
     res.writeHead(200, {
       'Content-Type': 'text/calendar; charset=utf-8',
@@ -1651,6 +2324,28 @@ export function createAppApi({
       'Content-Length': Buffer.byteLength(ics)
     });
     res.end(ics);
+  });
+
+  route('GET', /^\/api\/export\/backup$/, async ({ res }) => {
+    const courses = db.prepare('SELECT * FROM courses ORDER BY name COLLATE NOCASE').all().map(mapCourse);
+    const lessons = db.prepare('SELECT * FROM lessons ORDER BY course_id, date, index_num').all().map(mapLesson);
+    const assignments = db.prepare('SELECT * FROM assignments ORDER BY due_date, title').all().map(mapAssignment);
+    const payload = {
+      schemaVersion: 1,
+      exportedAt: new Date().toISOString(),
+      note: '求是学伴课程数据归档 JSON（仅含课程、课次、批注与作业结构化文本；不含附件文件、图片、周历、账号密码或 API 密钥；当前仅支持导出归档）',
+      courses,
+      lessons,
+      assignments
+    };
+    const body = JSON.stringify(payload, null, 2);
+    res.writeHead(200, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Content-Disposition': `attachment; filename="zju-study-copilot-courses-${new Date().toISOString().slice(0, 10)}.json"`,
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'no-store'
+    });
+    res.end(body);
   });
 
   route('POST', /^\/api\/export\/obsidian$/, async ({ req, res }) => {

@@ -1241,4 +1241,494 @@ describe('ZJU Study Copilot HTTP + SSE API', () => {
     assert.deepEqual(afterApply.json.course.schedule[0].weeks, [5, 7, 9, 11, 13, 15, 17, 18]);
     assert.equal(afterApply.json.course.sourceLocked, true);
   });
+
+  test('逐页重点标记与批注原子写入、校验边界、增量 FTS5 检索、可见性隔离与 JSON 导出', async () => {
+    await ctx.request('/api/demo/seed', { method: 'POST', body: {} });
+    const lessonId = 'demo-lesson-ds-1';
+
+    // 1. 非法页码与非法 tag 必须返回 400
+    const badPage = await ctx.request(`/api/lessons/${encodeURIComponent(lessonId)}/annotations`, {
+      method: 'POST',
+      body: { page: 1.5, text: '小数页' }
+    });
+    assert.equal(badPage.status, 400);
+
+    const missingPage = await ctx.request(`/api/lessons/${encodeURIComponent(lessonId)}/annotations`, {
+      method: 'POST',
+      body: { page: 99, tag: 'key' }
+    });
+    assert.equal(missingPage.status, 400);
+
+    const badTag = await ctx.request(`/api/lessons/${encodeURIComponent(lessonId)}/annotations`, {
+      method: 'POST',
+      body: { page: 1, tag: 'invalid_tag' }
+    });
+    assert.equal(badTag.status, 400);
+
+    // 2. 并发写入同一讲不同字段（tag 与 text）不得互相覆盖
+    const [rTag, rText] = await Promise.all([
+      ctx.request(`/api/lessons/${encodeURIComponent(lessonId)}/annotations`, {
+        method: 'POST',
+        body: { page: 1, tag: 'exam' }
+      }),
+      ctx.request(`/api/lessons/${encodeURIComponent(lessonId)}/annotations`, {
+        method: 'POST',
+        body: { page: 1, text: '主定理推导是期末大题必考项' }
+      })
+    ]);
+    assert.equal(rTag.status, 200);
+    assert.equal(rText.status, 200);
+
+    const afterLesson = await ctx.request(`/api/lessons/${encodeURIComponent(lessonId)}`);
+    const p1Note = afterLesson.json.lesson.notes.manual.pageNotes.find((n) => n.page === 1);
+    assert.equal(p1Note.tag, 'exam');
+    assert.equal(p1Note.text, '主定理推导是期末大题必考项');
+
+    // 3. 重复提交相同内容不重复写库（changed = false）
+    const noop = await ctx.request(`/api/lessons/${encodeURIComponent(lessonId)}/annotations`, {
+      method: 'POST',
+      body: { page: 1, tag: 'exam' }
+    });
+    assert.equal(noop.status, 200);
+    assert.equal(noop.json.changed, false);
+
+    // 4. Markdown 导出包含带标签的个人批注
+    const md = await ctx.request(`/api/lessons/${encodeURIComponent(lessonId)}/markdown`);
+    assert.equal(md.status, 200);
+    assert.ok(md.text.includes('[考点] 主定理推导是期末大题必考项'));
+
+    // 5. 增量 FTS5 检索命中批注内容与标签，且响应不含原始 body 仅返回紧凑 snippet
+    const searchNote = await ctx.request('/api/search?q=' + encodeURIComponent('主定理推导'));
+    assert.equal(searchNote.status, 200);
+    assert.equal(searchNote.json.ok, true);
+    const hit = searchNote.json.results.find((r) => r.lessonId === lessonId && r.page === 1);
+    assert.ok(hit);
+    assert.equal(hit.body, undefined);
+    assert.ok(hit.snippet.includes('主定理推导'));
+
+    // 6. 当真实课程存在时，默认全库搜索隔离 Demo 课程；手建课次拦截非 http(s) replayUrl
+    const created = await ctx.request('/api/courses', {
+      method: 'POST',
+      body: { name: '真实测试课程', code: 'REAL101', teacher: '张老师' }
+    });
+    assert.equal(created.status, 200);
+    const realCourseId = created.json.course.id;
+
+    const badReplay = await ctx.request(`/api/courses/${encodeURIComponent(realCourseId)}/lessons`, {
+      method: 'POST',
+      body: { title: '第 1 讲', replayUrl: 'javascript:alert(1)' }
+    });
+    assert.equal(badReplay.status, 400);
+
+    const goodLesson = await ctx.request(`/api/courses/${encodeURIComponent(realCourseId)}/lessons`, {
+      method: 'POST',
+      body: { title: '特征值分解专讲', replayUrl: 'https://classroom.zju.edu.cn/replay/1' }
+    });
+    assert.equal(goodLesson.status, 200);
+
+    const searchDemoBlocked = await ctx.request('/api/search?q=' + encodeURIComponent('主定理推导'));
+    assert.equal(searchDemoBlocked.json.results.length, 0);
+
+    const searchRealHit = await ctx.request('/api/search?q=' + encodeURIComponent('特征值分解'));
+    assert.ok(searchRealHit.json.results.some((r) => r.courseId === realCourseId));
+
+    // 7. JSON 归档导出包含 nosniff 头、结构化课程且不含密钥
+    const backup = await ctx.request('/api/export/backup');
+    assert.equal(backup.status, 200);
+    assert.equal(backup.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(backup.json.schemaVersion, 1);
+    assert.ok(Array.isArray(backup.json.courses) && backup.json.courses.length >= 1);
+    assert.ok(!backup.text.includes('apiKey'));
+  });
+
+  test('本地上传 Markdown 与 SRT 自动生成讲次工作台、保留时间戳检索，并支持删除资料', async () => {
+    const courseRes = await ctx.request('/api/courses', {
+      method: 'POST',
+      body: {
+        name: '数值分析（本地离线）',
+        schedule: [{ dayOfWeek: 5, startPeriod: 3, endPeriod: 4, weeks: [1, 2, 3, 4], room: '紫金港西2-105' }]
+      }
+    });
+    assert.equal(courseRes.status, 200);
+    const courseId = courseRes.json.course.id;
+
+    // 上传 Markdown 并自动新建讲次
+    const mdUpload = await ctx.request(`/api/courses/${encodeURIComponent(courseId)}/materials`, {
+      method: 'POST',
+      body: {
+        lessonTitle: '第 1 讲 误差分析与求根',
+        lessonDate: '2026-10-16',
+        name: 'lecture1.md',
+        textContent: '# 误差来源\n- 截断误差\n- 舍入误差\n\n## 割线法\n- 无需计算导数\n- 收敛阶约为 1.618'
+      }
+    });
+    assert.equal(mdUpload.status, 200);
+    assert.ok(mdUpload.json.lesson?.id);
+    const lessonId = mdUpload.json.lesson.id;
+    assert.equal(mdUpload.json.lesson.slides.length, 2);
+    assert.equal(mdUpload.json.lesson.slides[1].title, '割线法');
+
+    // 上传 SRT 到同一讲次，自动写入带时间戳的 ASR
+    const srtText = [
+      '1',
+      '00:00:10,000 --> 00:00:25,000',
+      '今天讲非线性方程求根的迭代法。',
+      '',
+      '2',
+      '00:01:05,000 --> 00:01:20,000',
+      '注意凹函数上牛顿法的单调收敛条件。'
+    ].join('\n');
+    const srtUpload = await ctx.request(`/api/courses/${encodeURIComponent(courseId)}/materials`, {
+      method: 'POST',
+      body: {
+        lessonId,
+        name: 'lecture1.srt',
+        textContent: srtText
+      }
+    });
+    assert.equal(srtUpload.status, 200);
+    assert.equal(srtUpload.json.lesson.asr.length, 2);
+    assert.equal(srtUpload.json.lesson.asr[1].startSec, 65);
+
+    // 检索 SRT 原话能拿到精确时间戳 65 秒
+    const searchAsr = await ctx.request('/api/search?q=' + encodeURIComponent('凹函数'));
+    assert.equal(searchAsr.status, 200);
+    const asrHit = searchAsr.json.results.find((r) => r.docType === 'asr' && r.lessonId === lessonId);
+    assert.ok(asrHit);
+    assert.equal(asrHit.timestampSec, 65);
+
+    // 删除单个本地资料成功并同步清理列表
+    const delMat = await ctx.request(`/api/materials/${encodeURIComponent(mdUpload.json.material.id)}`, {
+      method: 'DELETE'
+    });
+    assert.equal(delMat.status, 200);
+    assert.equal(delMat.json.ok, true);
+    const detailAfter = await ctx.request(`/api/courses/${encodeURIComponent(courseId)}`);
+    assert.equal(detailAfter.json.materials.length, 1);
+  });
+
+  test('批注搜索摘要围绕命中词居中裁剪，且示例 ASR 自动推断归属页码', async () => {
+    await ctx.request('/api/demo/seed', { method: 'POST', body: {} });
+    const lessonId = 'demo-lesson-ds-1';
+
+    await ctx.request(`/api/lessons/${encodeURIComponent(lessonId)}/annotations`, {
+      method: 'POST',
+      body: { page: 2, tag: 'exam', text: '循环不变量必须写清左右边界' }
+    });
+
+    const noteSearch = await ctx.request('/api/search?q=' + encodeURIComponent('循环不变量'));
+    assert.equal(noteSearch.status, 200);
+    const hit = noteSearch.json.results.find((r) => r.docType === 'slide' && r.page === 2);
+    assert.ok(hit);
+    const pos = hit.snippet.indexOf('循环不变量');
+    assert.ok(pos >= 0 && pos <= 40, `期望命中词出现在摘要前部，实际位置 ${pos}，摘要：${hit.snippet}`);
+
+    const asrSearch = await ctx.request('/api/search?q=' + encodeURIComponent('实验一'));
+    const asrHit = asrSearch.json.results.find((r) => r.docType === 'asr' && r.lessonId === lessonId);
+    assert.ok(asrHit);
+    assert.equal(asrHit.timestampSec, 660);
+    assert.equal(asrHit.page, 2);
+  });
+
+  test('示例课表使用规范数值节次/周次，且示例作业日期与星期文案自洽', async () => {
+    await ctx.request('/api/demo/seed', { method: 'POST', body: {} });
+    const coursesRes = await ctx.request('/api/courses');
+    assert.equal(coursesRes.status, 200);
+    for (const course of coursesRes.json.courses) {
+      assert.ok(Array.isArray(course.schedule) && course.schedule.length > 0);
+      for (const slot of course.schedule) {
+        assert.equal(typeof slot.startPeriod, 'number');
+        assert.equal(typeof slot.endPeriod, 'number');
+        assert.ok(Array.isArray(slot.weeks) && slot.weeks.length === 16);
+      }
+    }
+    const hwRes = await ctx.request('/api/assignments');
+    const ds2 = hwRes.json.assignments.find((a) => a.id === 'demo-assignment-ds-2');
+    assert.ok(ds2 && ds2.dueDate);
+    const [y, m, d] = ds2.dueDate.split('-').map(Number);
+    const weekday = new Date(y, m - 1, d).getDay();
+    assert.equal(weekday, 3, `期望 demo-assignment-ds-2 落在周三(3)，实际 ${ds2.dueDate} weekday=${weekday}`);
+  });
+
+  test('无官方周历时导出 .ics 仍按 16 周固定排课展开，且本地上传 PDF 解析并渲染逐页图片', async () => {
+    const courseRes = await ctx.request('/api/courses', {
+      method: 'POST',
+      body: {
+        name: '信号与系统（ICS与PDF验证）',
+        schedule: [
+          {
+            dayOfWeek: 5,
+            startPeriod: 11,
+            endPeriod: 13,
+            startTime: '18:50',
+            endTime: '21:15',
+            weeks: Array.from({ length: 16 }, (_, i) => i + 1),
+            room: '玉泉教七-301'
+          }
+        ]
+      }
+    });
+    assert.equal(courseRes.status, 200);
+    const courseId = courseRes.json.course.id;
+
+    // 导出 .ics 应包含全部 16 周周五 18:50-21:15 排课，而不为空
+    const icsRes = await ctx.request('/api/export/ics');
+    assert.equal(icsRes.status, 200);
+    const slotEvents = (icsRes.text.match(/DTSTART;TZID=Asia\/Shanghai:\d{8}T185000/g) || []).length;
+    assert.equal(slotEvents, 16, `期望 16 周周五 18:50 排课事件，实际 ${slotEvents}`);
+    assert.ok(icsRes.text.includes('DTEND;TZID=Asia/Shanghai:') && icsRes.text.includes('T211500'));
+
+    // 构造一个合法极简 1 页 PDF 上传并自动新建讲次
+    const minimalPdf = Buffer.from(
+      '%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj\n' +
+        '3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 200]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>endobj\n' +
+        '4 0 obj<</Length 44>>stream\nBT /F1 18 Tf 20 120 Td (Nyquist Sampling) Tj ET\nendstream\nendobj\n' +
+        '5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj\n' +
+        'xref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000056 00000 n \n0000000111 00000 n \n0000000237 00000 n \n0000000331 00000 n \n' +
+        'trailer<</Size 6/Root 1 0 R>>\nstartxref\n399\n%%EOF\n',
+      'utf8'
+    );
+    const pdfUpload = await ctx.request(`/api/courses/${encodeURIComponent(courseId)}/materials`, {
+      method: 'POST',
+      body: {
+        lessonTitle: '第 1 讲 采样定理图解',
+        name: 'sampling.pdf',
+        mimeType: 'application/pdf',
+        contentBase64: minimalPdf.toString('base64')
+      }
+    });
+    assert.equal(pdfUpload.status, 200);
+    if (pdfUpload.json.material.parseStatus === 'ready') {
+      assert.ok(pdfUpload.json.lesson.slides.length >= 1);
+      const firstSlide = pdfUpload.json.lesson.slides[0];
+      if (firstSlide.imgUrl) {
+        const imgRes = await ctx.request(firstSlide.imgUrl);
+        assert.equal(imgRes.status, 200);
+      }
+    }
+  });
+
+  test('ASR 半开区间正确归属 P.2（5:00 不误归 P.1），且本地讲次 Markdown 导出保留 ASR 且不输出 00:00:00', async () => {
+    await ctx.request('/api/demo/seed', { method: 'POST', body: {} });
+    const search5m = await ctx.request('/api/search?q=' + encodeURIComponent('搜索范围缩小一半'));
+    const asr5m = search5m.json.results.find((r) => r.docType === 'asr' && r.lessonId === 'demo-lesson-ds-1');
+    assert.ok(asr5m);
+    assert.equal(asr5m.timestampSec, 300);
+    assert.equal(asr5m.page, 2);
+
+    const cRes = await ctx.request('/api/courses', { method: 'POST', body: { name: '本地导出验证' } });
+    const cid = cRes.json.course.id;
+    const upMd = await ctx.request(`/api/courses/${encodeURIComponent(cid)}/materials`, {
+      method: 'POST',
+      body: {
+        lessonTitle: '第 1 讲 频率折叠',
+        name: 'notes.md',
+        textContent: '# 采样定理\n- 采样率需大于两倍最高频率'
+      }
+    });
+    const lid = upMd.json.lesson.id;
+    await ctx.request(`/api/courses/${encodeURIComponent(cid)}/materials`, {
+      method: 'POST',
+      body: {
+        lessonId: lid,
+        name: 'audio.srt',
+        textContent: '1\n00:00:49,000 --> 00:00:55,000\n旋钮会锁在第四格。'
+      }
+    });
+    const mdRes = await ctx.request(`/api/lessons/${encodeURIComponent(lid)}/markdown`);
+    assert.equal(mdRes.status, 200);
+    assert.ok(!mdRes.text.includes('▶ 00:00:00'), '无视频时间轴的本地讲义不应输出 00:00:00');
+    assert.ok(mdRes.text.includes('## 课堂原始转写（ASR）'));
+    assert.ok(mdRes.text.includes('旋钮会锁在第四格'));
+  });
+
+  test('示例课程计算机网络 6-8 节时间与浙大作息表 13:25-15:50 一致', async () => {
+    await ctx.request('/api/demo/seed', { method: 'POST', body: {} });
+    const coursesRes = await ctx.request('/api/courses');
+    const cn = coursesRes.json.courses.find((c) => c.id === 'demo-course-cn');
+    assert.ok(cn && cn.schedule[0]);
+    assert.equal(cn.schedule[0].startTime, '13:25');
+    assert.equal(cn.schedule[0].endTime, '15:50');
+  });
+
+  test('本地字幕手动挂页持久化并增量更新索引，且无回放素材不产生 0:00 时间戳', async () => {
+    const cRes = await ctx.request('/api/courses', { method: 'POST', body: { name: '分布式系统' } });
+    const cid = cRes.json.course.id;
+    const upMd = await ctx.request(`/api/courses/${encodeURIComponent(cid)}/materials`, {
+      method: 'POST',
+      body: {
+        lessonTitle: '第 1 讲 Raft 共识',
+        name: 'raft.md',
+        textContent: '# Leader 选举\n- 随机超时\n\n## 日志复制\n- 只能提交当前任期日志'
+      }
+    });
+    const lid = upMd.json.lesson.id;
+    await ctx.request(`/api/courses/${encodeURIComponent(cid)}/materials`, {
+      method: 'POST',
+      body: {
+        lessonId: lid,
+        name: 'raft.srt',
+        textContent: '1\n00:07:24,000 --> 00:07:40,000\n旧任期日志不能直接按多数派提交。'
+      }
+    });
+
+    // 无视频时间轴的本地 slide 不应出现 timestampSec=0
+    const slideHitRes = await ctx.request('/api/search?q=' + encodeURIComponent('只能提交当前任期'));
+    const slideHit = slideHitRes.json.results.find((r) => r.docType === 'slide' && r.lessonId === lid);
+    assert.ok(slideHit);
+    assert.equal(slideHit.timestampSec, null);
+
+    // 手动把第 0 段 SRT 挂到 P.2
+    const bindRes = await ctx.request(`/api/lessons/${encodeURIComponent(lid)}/asr-page`, {
+      method: 'POST',
+      body: { index: 0, page: 2 }
+    });
+    assert.equal(bindRes.status, 200);
+    assert.equal(bindRes.json.lesson.asr[0].page, 2);
+
+    const asrSearch = await ctx.request('/api/search?q=' + encodeURIComponent('旧任期日志'));
+    const asrHit = asrSearch.json.results.find((r) => r.docType === 'asr' && r.lessonId === lid);
+    assert.ok(asrHit);
+    assert.equal(asrHit.page, 2);
+    assert.equal(asrHit.timestampSec, 444);
+  });
+
+  test('本地录音上传与示例演示音轨均支持 HTTP 206 Range 播放跳转', async () => {
+    await ctx.request('/api/demo/seed', { method: 'POST', body: {} });
+    const demoAudio = await ctx.request('/api/demo/audio/demo-lesson-ds-1', {
+      headers: { Range: 'bytes=0-1023' }
+    });
+    assert.equal(demoAudio.status, 206);
+    assert.equal(demoAudio.headers.get('content-type'), 'audio/wav');
+    assert.ok(demoAudio.text.startsWith('RIFF'));
+
+    const cRes = await ctx.request('/api/courses', { method: 'POST', body: { name: '音频流验证课' } });
+    const cid = cRes.json.course.id;
+    const tinyWav = Buffer.alloc(64, 0);
+    tinyWav.write('RIFF', 0);
+    tinyWav.write('WAVE', 8);
+    const upAudio = await ctx.request(`/api/courses/${encodeURIComponent(cid)}/materials`, {
+      method: 'POST',
+      body: {
+        lessonTitle: '第 1 讲 录音测试',
+        name: 'lecture.wav',
+        mimeType: 'audio/wav',
+        contentBase64: tinyWav.toString('base64')
+      }
+    });
+    assert.equal(upAudio.status, 200);
+    assert.equal(upAudio.json.material.parseStatus, 'ready');
+    const streamRes = await ctx.request(`/api/materials/${encodeURIComponent(upAudio.json.material.id)}/stream`, {
+      headers: { Range: 'bytes=0-15' }
+    });
+    assert.equal(streamRes.status, 206);
+    assert.equal(streamRes.headers.get('content-range'), 'bytes 0-15/64');
+  });
+
+  test('双周排课 ICS 导出仅生成偶数周，且示例作业 ds-2 原文时间与第 2 讲 ASR 10:00 一致', async () => {
+    const cRes = await ctx.request('/api/courses', {
+      method: 'POST',
+      body: {
+        name: '双周实验课',
+        schedule: [
+          {
+            dayOfWeek: 5,
+            startPeriod: 9,
+            endPeriod: 10,
+            startTime: '16:15',
+            endTime: '17:50',
+            weeks: '1-16双周',
+            room: '曹光彪 302'
+          }
+        ]
+      }
+    });
+    assert.equal(cRes.status, 200);
+    const icsRes = await ctx.request(`/api/export/ics?courseId=${encodeURIComponent(cRes.json.course.id)}`);
+    const evenCount = (icsRes.text.match(/DTSTART;TZID=Asia\/Shanghai:\d{8}T161500/g) || []).length;
+    assert.equal(evenCount, 8, `1-16双周应导出 8 次课，实际 ${evenCount}`);
+
+    await ctx.request('/api/demo/seed', { method: 'POST', body: {} });
+    const ev = await ctx.request('/api/copilot/evidence/' + encodeURIComponent('assignment:demo-assignment-ds-2'));
+    assert.equal(ev.status, 200);
+    assert.equal(ev.json.evidence.timestampSec, 600);
+    assert.ok(ev.json.evidence.body.includes('00:10:00'));
+  });
+
+  test('校准 localTermStart 同步生效于 .ics 导出，且已完成作业不再导出为日历提醒', async () => {
+    await ctx.request('/api/settings', { method: 'PUT', body: { localTermStart: '2026-09-14' } });
+    const cRes = await ctx.request('/api/courses', {
+      method: 'POST',
+      body: {
+        name: '周历校准验证课',
+        schedule: [
+          {
+            dayOfWeek: 5,
+            startPeriod: 6,
+            endPeriod: 8,
+            startTime: '13:25',
+            endTime: '15:50',
+            weeks: [1, 2],
+            room: '玉泉教七'
+          }
+        ]
+      }
+    });
+    const cid = cRes.json.course.id;
+    const hw = await ctx.request('/api/assignments', {
+      method: 'POST',
+      body: { courseId: cid, title: '已完成测试作业', dueDate: '2026-09-20', dueTime: '23:59' }
+    });
+    await ctx.request(`/api/assignments/${encodeURIComponent(hw.json.assignment.id)}`, {
+      method: 'PATCH',
+      body: { completed: true }
+    });
+
+    const icsRes = await ctx.request(`/api/export/ics?courseId=${encodeURIComponent(cid)}`);
+    assert.equal(icsRes.status, 200);
+    // 第 1 周周五应精确为 2026-09-18（按 2026-09-14 周一推算）
+    assert.ok(icsRes.text.includes('DTSTART;TZID=Asia/Shanghai:20260918T132500'));
+    assert.ok(icsRes.text.includes('DTSTART;TZID=Asia/Shanghai:20260925T132500'));
+    assert.ok(!icsRes.text.includes('已完成测试作业'), '已完成作业不应继续导出为 .ics 提醒');
+  });
+
+  test('本地 SRT 自动按关键词挂页且不再产生重复 material 命中，支持一键批量挂页', async () => {
+    const cRes = await ctx.request('/api/courses', { method: 'POST', body: { name: '概率统计离线测试' } });
+    const cid = cRes.json.course.id;
+    const upMd = await ctx.request(`/api/courses/${encodeURIComponent(cid)}/materials`, {
+      method: 'POST',
+      body: {
+        lessonTitle: '第 1 讲 条件概率与全概率',
+        name: 'prob.md',
+        textContent: '# 条件概率定义\n- 样本空间缩小\n\n## 全概率展开公式\n- 按完备事件组做加权求和'
+      }
+    });
+    const lid = upMd.json.lesson.id;
+    const upSrt = await ctx.request(`/api/courses/${encodeURIComponent(cid)}/materials`, {
+      method: 'POST',
+      body: {
+        lessonId: lid,
+        name: 'prob.srt',
+        textContent:
+          '1\n00:00:08,000 --> 00:00:15,000\n这里用全概率展开公式按完备事件组加权求和。\n\n2\n00:00:30,000 --> 00:00:40,000\n下课前记得回顾板书。'
+      }
+    });
+    assert.equal(upSrt.status, 200);
+    // 第 0 段应按关键词自动挂到 P.2
+    assert.equal(upSrt.json.lesson.asr[0].page, 2);
+
+    // 检索「全概率展开」只命中 asr/slide，不再出现重复的 SRT material 命中
+    const searchRes = await ctx.request('/api/search?q=' + encodeURIComponent('全概率展开'));
+    assert.ok(!searchRes.json.results.some((r) => r.docType === 'material'));
+    const asrHit = searchRes.json.results.find((r) => r.docType === 'asr' && r.lessonId === lid);
+    assert.ok(asrHit && asrHit.page === 2 && asrHit.timestampSec === 8);
+
+    // 一键按顺序均分挂页把所有段落都挂上有效页码
+    const distRes = await ctx.request(`/api/lessons/${encodeURIComponent(lid)}/asr-auto-bind`, {
+      method: 'POST',
+      body: { mode: 'distribute', overwrite: true }
+    });
+    assert.equal(distRes.status, 200);
+    assert.ok(distRes.json.lesson.asr.every((seg) => Number.isInteger(seg.page) && seg.page >= 1));
+  });
 });

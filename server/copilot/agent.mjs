@@ -429,13 +429,25 @@ export function createStudyCopilot({
     const query = typeof args.query === 'string' ? args.query : '';
     if (!query.trim()) return { ok: false, error: '缺少 query' };
     const requestedCourses = Array.isArray(args.courseIds) ? args.courseIds.map(String).filter(Boolean) : [];
-    const courseIds = scopeCourseIds.length
-      ? requestedCourses.length
+    let courseIds = requestedCourses;
+    if (scopeCourseIds.length) {
+      courseIds = requestedCourses.length
         ? requestedCourses.filter((id) => scopeCourseIds.includes(id))
-        : scopeCourseIds
-      : requestedCourses;
+        : scopeCourseIds;
+      if (!courseIds.length) {
+        return { query, total: 0, results: [] };
+      }
+    }
     const requestedTypes = Array.isArray(args.docTypes) ? args.docTypes.map(String).filter(Boolean) : [];
-    const docTypes = requestedTypes.length ? requestedTypes : scopeDocTypes;
+    let docTypes = requestedTypes;
+    if (scopeDocTypes.length) {
+      docTypes = requestedTypes.length
+        ? requestedTypes.filter((t) => scopeDocTypes.includes(t))
+        : scopeDocTypes;
+      if (!docTypes.length) {
+        return { query, total: 0, results: [] };
+      }
+    }
     const limit = Math.min(Math.max(Number(args.limit) || 8, 1), 20);
     const { results, total } = index.search({ query, courseIds, docTypes, limit });
     return {
@@ -458,7 +470,7 @@ export function createStudyCopilot({
     };
   }
 
-  function toolReadEvidence(args) {
+  function toolReadEvidence(args, scopeCourseIds = [], scopeDocTypes = []) {
     const ids = Array.isArray(args.ids) ? args.ids : typeof args.ids === 'string' ? [args.ids] : [];
     if (!ids.length) return { ok: false, error: '缺少 ids' };
     const evidence = [];
@@ -468,6 +480,14 @@ export function createStudyCopilot({
       const found = index.getEvidence(id);
       if (!found) {
         evidence.push({ citationId: id, ok: false, error: '引用不存在' });
+        continue;
+      }
+      if (scopeCourseIds.length && found.courseId && !scopeCourseIds.includes(String(found.courseId))) {
+        evidence.push({ citationId: id, ok: false, error: '引用超出当前课程范围' });
+        continue;
+      }
+      if (scopeDocTypes.length && found.docType && !scopeDocTypes.includes(String(found.docType))) {
+        evidence.push({ citationId: id, ok: false, error: '引用超出当前知识源范围' });
         continue;
       }
       evidence.push({
@@ -502,7 +522,7 @@ export function createStudyCopilot({
         case 'search_study_materials':
           return toolSearchMaterials(args || {}, scope, scopeCourseIds, scopeDocTypes);
         case 'read_evidence':
-          return { ok: true, ...toolReadEvidence(args || {}) };
+          return { ok: true, ...toolReadEvidence(args || {}, scopeCourseIds, scopeDocTypes) };
         default:
           return { ok: false, error: `未知工具：${name}` };
       }
