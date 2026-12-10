@@ -340,6 +340,124 @@ describe('智云课堂绑定与单课采集（A1–A9 offline）', () => {
     }
   });
 
+  it('同教师同教室但只有精确课节吻合的候选，自动绑定不再弹窗', async () => {
+    const app = await startApp();
+    try {
+      const course = await createCourse(app);
+      const makeCourse = (id, prefix, start, end) => ({
+        course_id: id,
+        title: '工程管理导论',
+        course_code: 'GM101',
+        teachers: [{ realname: '林教授' }],
+        term_name: '2026-2027 秋冬',
+        room_name: '教九-305',
+        sub_id: `${id}-lesson`,
+        sub_title: `${prefix}第1讲`,
+        course_begin: `2026-09-22 ${start}:00`,
+        course_over: `2026-09-22 ${end}:00`,
+        lecturer_name: '林教授'
+      });
+      app.state.monthPayload = {
+        list: [{ course: [
+          makeCourse('zc-exact', '精确·', '13:25', '16:00'),
+          makeCourse('zc-day', '星期·', '08:00', '11:35')
+        ] }]
+      };
+      app.state.details = {
+        'zc-exact': LECTURE_SEEDS.map((lecture) => ({
+          ...lecture,
+          title: `精确·${lecture.title}`,
+          start: '13:25',
+          end: '16:00',
+          lecturer: '林教授',
+          room: '教九-305'
+        })),
+        'zc-day': LECTURE_SEEDS.map((lecture) => ({
+          ...lecture,
+          title: `星期·${lecture.title}`,
+          start: '08:00',
+          end: '11:35',
+          lecturer: '林教授',
+          room: '教九-305'
+        }))
+      };
+      const discovery = await app.request('/api/zhiyun/discover', {
+        method: 'POST',
+        body: { courseId: course.id }
+      });
+      assert.equal(discovery.status, 200);
+      assert.equal(discovery.json.candidates.length, 2);
+      const exact = discovery.json.candidates.find((item) => item.zhiyunCourseId === 'zc-exact');
+      const day = discovery.json.candidates.find((item) => item.zhiyunCourseId === 'zc-day');
+      assert.equal(exact.timePrecision, 'exact');
+      assert.equal(day.timePrecision, 'day');
+      assert.equal(discovery.json.autoBindable, true);
+
+      const collect = await app.request('/api/zhiyun/collect', {
+        method: 'POST',
+        body: { courseId: course.id, mode: 'update' }
+      });
+      assert.equal(collect.json.autoBound, true);
+      assert.equal(collect.json.binding.zhiyunCourseId, 'zc-exact');
+      const done = await waitJob(app, collect.json.job.id);
+      assert.equal(done.job.status, 'success');
+      const detail = await app.request(`/api/courses/${encodeURIComponent(course.id)}`);
+      assert.ok(detail.json.lessons.length > 0);
+      assert.ok(detail.json.lessons.every((item) => item.zhiyunCourseId === 'zc-exact'));
+      assert.ok(detail.json.lessons.every((item) => !item.title.includes('星期·')));
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('同教师同课节但只有教室吻合的候选，自动绑定不再弹窗', async () => {
+    const app = await startApp();
+    try {
+      const course = await createCourse(app);
+      const makeCourse = (id, room) => ({
+        course_id: id,
+        title: '工程管理导论',
+        course_code: 'GM101',
+        teachers: [{ realname: '林教授' }],
+        term_name: '2026-2027 秋冬',
+        room_name: room,
+        sub_id: `${id}-lesson`,
+        sub_title: `${id} 第1讲`,
+        course_begin: '2026-09-22 13:25:00',
+        course_over: '2026-09-22 16:00:00',
+        lecturer_name: '林教授'
+      });
+      app.state.monthPayload = {
+        list: [{ course: [
+          makeCourse('zc-room', '教九-305'),
+          makeCourse('zc-other-room', '工教二101')
+        ] }]
+      };
+      app.state.details = {
+        'zc-room': LECTURE_SEEDS.map((lecture) => ({ ...lecture, lecturer: '林教授', room: '教九-305' })),
+        'zc-other-room': LECTURE_SEEDS.map((lecture) => ({ ...lecture, lecturer: '林教授', room: '工教二101' }))
+      };
+      const discovery = await app.request('/api/zhiyun/discover', {
+        method: 'POST',
+        body: { courseId: course.id }
+      });
+      assert.equal(discovery.status, 200);
+      const room = discovery.json.candidates.find((item) => item.zhiyunCourseId === 'zc-room');
+      const other = discovery.json.candidates.find((item) => item.zhiyunCourseId === 'zc-other-room');
+      assert.equal(room.roomMatch, true);
+      assert.equal(other.roomMatch, false);
+      assert.equal(discovery.json.autoBindable, true);
+      const collect = await app.request('/api/zhiyun/collect', {
+        method: 'POST',
+        body: { courseId: course.id, mode: 'update' }
+      });
+      assert.equal(collect.json.autoBound, true);
+      assert.equal(collect.json.binding.zhiyunCourseId, 'zc-room');
+    } finally {
+      await app.close();
+    }
+  });
+
   it('同名同教师同代码的平行班同分时返回候选，不自动绑定', async () => {
     const app = await startApp();
     try {

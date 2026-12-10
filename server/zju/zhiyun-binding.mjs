@@ -104,33 +104,61 @@ function minutes(value) {
 function scheduleScore(course, detail) {
   const slots = parseJson(course?.schedule_json, []);
   const dates = detail.filter((lesson) => lesson.date && lesson.startTime);
-  if (!Array.isArray(slots) || !slots.length || !dates.length) return { score: 0, matched: false };
-  let matched = 0;
+  if (!Array.isArray(slots) || !slots.length || !dates.length) {
+    return { score: 0, matched: false, exact: false, dayOnly: false, timePrecision: 'none', exactRatio: 0, dayRatio: 0 };
+  }
+  let exactMatched = 0;
+  let windowMatched = 0;
   let dayMatched = 0;
   for (const lesson of dates) {
     const day = weekdayOf(lesson.date);
     const start = minutes(lesson.startTime);
+    const end = minutes(lesson.endTime);
     let dayHit = false;
-    let timeHit = false;
+    let exactHit = false;
+    let windowHit = false;
     for (const slot of slots) {
       if (Number(slot.dayOfWeek) !== day) continue;
       dayHit = true;
       const slotStart = minutes(slot.startTime);
       const slotEnd = minutes(slot.endTime);
       if (start === null) continue;
-      if (
-        (slotStart !== null && start >= slotStart - 15 && start <= slotEnd + 15) ||
-        (start >= Number(slot.startPeriod) * 60 && start <= (Number(slot.endPeriod) + 1) * 60)
-      ) {
-        timeHit = true;
+      if (slotStart !== null) {
+        const startDiff = Math.abs(start - slotStart);
+        const endDiff = slotEnd !== null && end !== null ? Math.abs(end - slotEnd) : null;
+        if (startDiff <= 5 && (endDiff === null || endDiff <= 10)) {
+          exactHit = true;
+        } else if (start >= slotStart - 15 && start <= slotEnd + 15) {
+          windowHit = true;
+        }
+      } else {
+        // 没有具体起止时刻时，只能用课节编号作为弱匹配，不能算精确。
+        const startPeriod = Number(slot.startPeriod);
+        const endPeriod = Number(slot.endPeriod);
+        if (Number.isFinite(startPeriod) && start >= startPeriod * 60 && start <= (endPeriod + 1) * 60) {
+          windowHit = true;
+        }
       }
     }
     if (dayHit) dayMatched += 1;
-    if (timeHit) matched += 1;
+    if (exactHit) exactMatched += 1;
+    else if (windowHit) windowMatched += 1;
   }
-  if (matched / dates.length >= 0.5) return { score: 10, matched: true };
-  if (dayMatched / dates.length >= 0.5) return { score: 5, matched: true };
-  return { score: 0, matched: false };
+  const total = dates.length;
+  const exactRatio = exactMatched / total;
+  const timeRatio = (exactMatched + windowMatched) / total;
+  const dayRatio = dayMatched / total;
+  const timePrecision = exactRatio >= 0.5 ? 'exact' : timeRatio >= 0.5 ? 'window' : dayRatio >= 0.5 ? 'day' : 'none';
+  const score = timePrecision === 'exact' ? 10 : timePrecision === 'window' ? 7 : timePrecision === 'day' ? 5 : 0;
+  return {
+    score,
+    matched: timePrecision !== 'none',
+    exact: timePrecision === 'exact',
+    dayOnly: timePrecision === 'day',
+    timePrecision,
+    exactRatio,
+    dayRatio
+  };
 }
 
 function candidateFromCourse(course, detail, target) {
@@ -188,13 +216,25 @@ function candidateFromCourse(course, detail, target) {
   }
   if (time.score) {
     score += time.score;
-    reasons.push(time.score >= 10 ? '上课时间吻合' : '上课星期吻合');
+    reasons.push(
+      time.timePrecision === 'exact'
+        ? '上课时间精确吻合'
+        : time.timePrecision === 'window'
+          ? '上课时段吻合'
+          : '仅上课星期吻合'
+    );
   }
   if (roomMatch) {
     score += 5;
     reasons.push('教室吻合');
   }
   if (teacherConflict) score = Math.min(score, 40);
+  const coreMatch = Boolean(
+    !teacherConflict &&
+      semesterMatch !== false &&
+      (teacherOverlap || !targetTeachers.length) &&
+      (nameExact || namePartial)
+  );
 
   const dates = detail
     .map((lesson) => lesson.date)
@@ -215,6 +255,20 @@ function candidateFromCourse(course, detail, target) {
     reasons,
     teacherConflict,
     semesterConflict: semesterMatch === false,
+    teacherKey: teachers.map(normalizePerson).sort().join('|'),
+    roomKey: normalizePerson(candidateRoom),
+    roomMatch,
+    timePrecision: time.timePrecision,
+    timeSignature: detail
+      .filter((lesson) => lesson.date && lesson.startTime)
+      .map((lesson) => `${lesson.date}|${lesson.startTime || ''}-${lesson.endTime || ''}`)
+      .sort()
+      .join(';'),
+    exactTime: time.exact,
+    dayOnly: time.dayOnly,
+    exactRatio: time.exactRatio,
+    dayRatio: time.dayRatio,
+    coreMatch,
     autoBindable: false,
   };
 }
@@ -344,12 +398,44 @@ export function createZhiyunBindingService({ db, vault, fetchImpl = fetch } = {}
     const top = candidates[0];
     const second = candidates[1];
     const margin = top && second ? top.score - second.score : top ? top.score : 0;
+
+    /**
+     * 自动绑定不只看总分：同一门课的同老师/同教室平行班，必须用具体课节
+     * 起止时刻或教室来决胜。最高分候选在精确时间或教室上领先一个维度，
+     * 就足够自动选中；只有教师、教室、精确课节完全打平才让人选。
+     */
+    const tiedOnDiscriminators =
+      Boolean(top && second) &&
+      top.coreMatch &&
+      second.coreMatch &&
+      top.teacherKey === second.teacherKey &&
+      top.roomKey === second.roomKey &&
+      top.roomMatch === second.roomMatch &&
+      top.timePrecision === second.timePrecision &&
+      top.timeSignature === second.timeSignature &&
+      top.exactTime === second.exactTime;
+    const timeLeads = Boolean(
+      top && second && top.exactTime && !second.exactTime
+    );
+    const roomLeads = Boolean(
+      top && second && top.roomMatch && !second.roomMatch
+    );
+    const uniquePrecise =
+      Boolean(top) &&
+      !tiedOnDiscriminators &&
+      (candidates.length === 1
+        ? (top.exactTime || top.roomMatch)
+        : (timeLeads || roomLeads));
     const autoBindable = Boolean(
       top &&
-        top.score >= 75 &&
+        top.coreMatch &&
         !top.teacherConflict &&
         !top.semesterConflict &&
-        (candidates.length === 1 || margin >= 15)
+        !tiedOnDiscriminators &&
+        (
+          uniquePrecise ||
+          (top.score >= 75 && (candidates.length === 1 || margin >= 15))
+        )
     );
     if (top) top.autoBindable = autoBindable;
 
