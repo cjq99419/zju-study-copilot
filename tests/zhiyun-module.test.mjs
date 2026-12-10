@@ -421,9 +421,13 @@ describe('智云课堂绑定与单课采集（A1–A9 offline）', () => {
       assert.ok(lesson);
       assert.equal(lesson.slides.length, 2);
       assert.ok(lesson.asr.length >= 2);
-      assert.ok(lesson.slides[0].aiNote);
-      assert.ok(lesson.slides[0].aiCitations.length);
-      assert.equal(lesson.noteStatus, 'ready');
+      assert.equal(lesson.evidenceStatus, 'ready');
+      assert.equal(lesson.noteStatus, 'none');
+      assert.ok(lesson.slides[0].keyScore > 0);
+      assert.equal(lesson.slides[0].aiNote, '');
+      assert.ok(lesson.notes.evidence.requirements.length >= 1);
+      assert.ok(lesson.notes.evidence.keyPages.length >= 1);
+      assert.equal(app.llmCalls.length, 0);
       assert.match(lesson.asr[0].citationId, /^asr:/);
       assert.equal(lesson.asr[0].page, 1);
 
@@ -433,6 +437,7 @@ describe('智云课堂绑定与单课采集（A1–A9 offline）', () => {
       });
       assert.equal(realign.status, 200);
       assert.equal(realign.json.lesson.noteStatus, 'ready');
+      assert.ok(realign.json.lesson.notes.evidence.requirements.length >= 1);
 
       const evidence = await app.request(
         `/api/copilot/evidence/${encodeURIComponent(lesson.asr[0].citationId)}`

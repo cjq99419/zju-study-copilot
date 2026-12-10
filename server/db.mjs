@@ -17,7 +17,12 @@ export const DEFAULT_APP_SETTINGS=Object.freeze({
  onboardingCompleted:false,
  demoMode:false,
  timetableModel:{mode:'builtin'}, // builtin | custom (custom model stored in llm_models)
- timetableImport:null // last successful yjsy timetable import metadata
+ timetableImport:null, // last successful yjsy timetable import metadata
+ zhiyunAutoSync:{
+  enabled:true,
+  intervalMinutes:60,
+  quietHours:{enabled:true,start:'23:00',end:'07:00'}
+ }
 });
 
 export function openDatabase(dataDir){
@@ -102,6 +107,7 @@ export function openDatabase(dataDir){
    zhiyun_binding_id TEXT NOT NULL DEFAULT '',
    media_hash TEXT NOT NULL DEFAULT '',
    collected_at TEXT NOT NULL DEFAULT '',
+   evidence_status TEXT NOT NULL DEFAULT 'none', -- 'none' | 'ready'
    replay_url TEXT NOT NULL DEFAULT '',
    asr_status TEXT NOT NULL DEFAULT 'none', -- 'none' | 'pending' | 'ready' | 'unavailable'
    ppt_status TEXT NOT NULL DEFAULT 'none', -- 'none' | 'ready' | 'unavailable'
@@ -150,6 +156,19 @@ export function openDatabase(dataDir){
    updated_at TEXT NOT NULL
   );
   CREATE INDEX IF NOT EXISTS idx_collection_jobs_course ON collection_jobs(course_id, created_at);
+
+  CREATE TABLE IF NOT EXISTS zhiyun_sync_state(
+   course_id TEXT PRIMARY KEY REFERENCES courses(id) ON DELETE CASCADE,
+   status TEXT NOT NULL DEFAULT 'idle', -- idle | pending | queued | running | ready | partial | needs_binding | needs_search | auth_required | failed
+   binding_id TEXT NOT NULL DEFAULT '',
+   job_id TEXT NOT NULL DEFAULT '',
+   reason TEXT NOT NULL DEFAULT '',
+   attempts INTEGER NOT NULL DEFAULT 0,
+   last_checked_at TEXT NOT NULL DEFAULT '',
+   next_check_at TEXT NOT NULL DEFAULT '',
+   updated_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_zhiyun_sync_next ON zhiyun_sync_state(next_check_at);
 
   CREATE TABLE IF NOT EXISTS assignments(
    id TEXT PRIMARY KEY,
@@ -227,7 +246,8 @@ export function openDatabase(dataDir){
  for (const [name, definition] of [
    ['zhiyun_binding_id', "TEXT NOT NULL DEFAULT ''"],
    ['media_hash', "TEXT NOT NULL DEFAULT ''"],
-   ['collected_at', "TEXT NOT NULL DEFAULT ''"]
+   ['collected_at', "TEXT NOT NULL DEFAULT ''"],
+   ['evidence_status', "TEXT NOT NULL DEFAULT 'none'"]
  ]) {
    if (!lessonColumns.has(name)) {
      db.exec(`ALTER TABLE lessons ADD COLUMN ${name} ${definition}`);

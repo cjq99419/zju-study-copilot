@@ -1,11 +1,11 @@
 /**
- * 单课智云采集器：绑定课堂 → 增量拉取讲次 → PPT/ASR → 逐页对齐 → AI 要点。
+ * 单课智云采集器：绑定课堂 → 增量拉取讲次 → PPT/ASR → 逐页对齐 → 零模型证据。
  *
  * 设计原则见 zhiyun-module-plan.md v2：
  * - 每次只采集用户指定的一门课，任务可离开、可恢复；
  * - 只读取/写入该课已有 lessons，绝不修改 courses 或创建课表课程；
  * - 重复采集幂等，manual 批注永不覆盖；
- * - 新数据的 ASR 片段带稳定 citationId，供后续问答/溯源使用。
+ * - 新数据的 ASR 片段带稳定 citationId；采集路径不调用任何模型。
  */
 
 import { createHash, randomUUID } from 'node:crypto';
@@ -17,10 +17,7 @@ import {
   fetchZhiyunMonthLessons,
   fetchZhiyunLessonPpt,
 } from './zhiyun.mjs';
-import {
-  generateAlignedLessonNotes,
-  persistAlignedLessonResult,
-} from '../parsers/align-engine.mjs';
+import { extractEvidence } from './zhiyun-evidence.mjs';
 
 function text(value) {
   return value === null || value === undefined ? '' : String(value).trim();
@@ -90,7 +87,6 @@ export function createZhiyunCollector({
   vault,
   bindingService,
   fetchImpl = fetch,
-  resolveModel = () => null,
   onAfterChange = null,
   settingsStore = null,
 } = {}) {
@@ -326,13 +322,13 @@ export function createZhiyunCollector({
     return { slides: structuredSlides, asr };
   }
 
-  async function collectLecture({ course, binding, lecture, index, mode, model, jobId, session }) {
+  async function collectLecture({ course, binding, lecture, index, mode, jobId, session }) {
     const warnings = [];
     const today = todayShanghai();
     let row = upsertLessonBase({ course, binding, lecture, index });
     const isFuture = Boolean(lecture.date && /^\d{4}-\d{2}-\d{2}$/.test(lecture.date) && lecture.date > today);
     if (isFuture) {
-      db.prepare("UPDATE lessons SET asr_status = 'none', ppt_status = 'none', note_status = 'none', collected_at = ?, updated_at = ? WHERE id = ?").run(
+      db.prepare("UPDATE lessons SET asr_status = 'none', ppt_status = 'none', note_status = 'none', evidence_status = 'none', collected_at = ?, updated_at = ? WHERE id = ?").run(
         new Date().toISOString(),
         new Date().toISOString(),
         row.id
@@ -349,7 +345,7 @@ export function createZhiyunCollector({
       row.media_hash &&
       row.ppt_status === 'ready' &&
       row.asr_status === 'ready' &&
-      (row.note_status === 'ready' || !model)
+      row.evidence_status === 'ready'
     ) {
       db.prepare(
         'UPDATE lessons SET zhiyun_binding_id = ?, collected_at = ?, updated_at = ? WHERE id = ?'
@@ -403,7 +399,7 @@ export function createZhiyunCollector({
       row.media_hash === mediaHash &&
       row.ppt_status === pptStatus &&
       row.asr_status === asrStatus &&
-      (row.note_status === 'ready' || !model);
+      row.evidence_status === 'ready';
     if (unchanged) {
       db.prepare(
         'UPDATE lessons SET zhiyun_binding_id = ?, collected_at = ?, updated_at = ? WHERE id = ?'
@@ -418,91 +414,32 @@ export function createZhiyunCollector({
     ).run(JSON.stringify(slides), JSON.stringify(asr), pptStatus, asrStatus, mediaHash, now, now, row.id);
     row = db.prepare('SELECT * FROM lessons WHERE id = ?').get(row.id);
 
-    let noteStatus = 'none';
-    if (model && (slides.length || asr.length)) {
-      setJob(jobId, { stage: `第 ${index + 1} 讲：生成 AI 要点` });
-      try {
-        const analysis = await generateAlignedLessonNotes({
-          course,
-          lesson: row,
-          slides,
-          asrSegments: asr,
-          materials: [],
-          style: (settingsStore && settingsStore.getAll().defaultNoteStyle) || 'detailed',
-          llmModel: model,
-          fetchImpl,
-        });
-        persistAlignedLessonResult(db, row.id, course.id, analysis, {
-          modelUsed: model.model || model.name || '',
-        });
-        const after = db.prepare('SELECT * FROM lessons WHERE id = ?').get(row.id);
-        const notes = parseJson(after.notes_json, {});
-        if (manual) notes.manual = manual;
-        notes.modelUsed = model.model || model.name || '';
-        notes.updatedAt = new Date().toISOString();
-        notes.generated = true;
-        notes.degraded = Boolean(analysis.meta && analysis.meta.degraded);
-        notes.warnings = Array.isArray(analysis.warnings) ? analysis.warnings : [];
-        notes.citations = (Array.isArray(asr) ? asr : []).map((segment) => segment.citationId);
-        const updatedSlides = parseJson(after.slides_json, []);
-        const notesByPage = new Map(
-          (Array.isArray(analysis.slideNotes) ? analysis.slideNotes : []).map((note) => [Number(note.page), note])
-        );
-        for (const slide of updatedSlides) {
-          const note = notesByPage.get(Number(slide.page));
-          if (!note) continue;
-          const aiNote = text(note.teacherNote) || (Array.isArray(note.pptBullets) ? note.pptBullets.join('；') : '');
-          slide.aiNote = aiNote;
-          slide.teacherNote = aiNote;
-          slide.aiCitations = [
-            `slide:${after.id}:p${Number(slide.page)}`,
-            ...(Array.isArray(slide.asrSegments) ? slide.asrSegments.map((segment) => segment.citationId) : []),
-          ].filter(Boolean);
-          slide.aiNoteGrounded = Boolean(aiNote && slide.aiCitations.length);
-          slide.source = slide.source || 'zhiyun';
-          slide.alignmentConfidence = Number(slide.alignmentConfidence) || 1;
-        }
-        db.prepare('UPDATE lessons SET notes_json = ?, slides_json = ?, note_status = ?, updated_at = ? WHERE id = ?').run(
-          JSON.stringify(notes),
-          JSON.stringify(updatedSlides),
-          'ready',
-          new Date().toISOString(),
-          row.id
-        );
-        noteStatus = 'ready';
-        if (Array.isArray(analysis.warnings)) warnings.push(...analysis.warnings);
-      } catch (error) {
-        noteStatus = 'failed';
-        warnings.push(`第 ${index + 1} 讲 AI 要点生成失败：${errorMessage(error)}`);
-        const fallbackNotes = {
-          ...(manual ? { manual } : {}),
-          warnings: [errorMessage(error)],
-          updatedAt: new Date().toISOString(),
-          generated: false,
-        };
-        db.prepare('UPDATE lessons SET notes_json = ?, note_status = ?, updated_at = ? WHERE id = ?').run(
-          JSON.stringify(fallbackNotes),
-          'failed',
-          new Date().toISOString(),
-          row.id
-        );
-      }
-    } else {
-      const notes = {
-        ...(manual ? { manual } : {}),
-        warnings: model ? [] : ['尚未配置 AI 模型，已保存 PPT 与 ASR，可稍后生成要点。'],
-        updatedAt: new Date().toISOString(),
-        generated: false,
-      };
-      db.prepare('UPDATE lessons SET notes_json = ?, note_status = ?, updated_at = ? WHERE id = ?').run(
-        JSON.stringify(notes),
-        'none',
-        new Date().toISOString(),
-        row.id
-      );
-    }
+    setJob(jobId, { stage: `第 ${index + 1} 讲：提取证据` });
+    const extracted = extractEvidence({
+      course,
+      lesson: { ...row, slides, asr },
+      slides,
+      asr
+    });
+    const notes = {
+      ...(manual ? { manual } : {}),
+      evidence: extracted.evidence,
+      warnings,
+      updatedAt: new Date().toISOString(),
+      generated: false
+    };
+    db.prepare(
+      `UPDATE lessons SET slides_json = ?, notes_json = ?, evidence_status = 'ready',
+       note_status = 'none', summary = '', updated_at = ? WHERE id = ?`
+    ).run(
+      JSON.stringify(extracted.slides),
+      JSON.stringify(notes),
+      new Date().toISOString(),
+      row.id
+    );
 
-    return { status: noteStatus === 'ready' ? 'ready' : 'partial', warnings, lessonId: row.id };
+    return { status: 'ready', warnings, lessonId: row.id };
+
   }
 
   async function runJob(jobId) {
@@ -547,13 +484,6 @@ export function createZhiyunCollector({
       if (!lectures.length) throw new Error('没有找到该课堂的讲次');
       setJob(jobId, { stage: '准备采集', total: lectures.length, done: 0 });
 
-      let model = null;
-      try {
-        model = resolveModel();
-      } catch {
-        model = null;
-      }
-
       for (let index = 0; index < lectures.length; index += 1) {
         const lecture = lectures[index];
         setJob(jobId, {
@@ -568,7 +498,6 @@ export function createZhiyunCollector({
             lecture,
             index,
             mode: job.mode,
-            model,
             jobId,
             session,
           });

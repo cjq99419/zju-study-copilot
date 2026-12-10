@@ -28,6 +28,7 @@ import { createSyncEngine } from './zju/sync-engine.mjs';
 import { createTimetableImporter } from './zju/timetable-import.mjs';
 import { createZhiyunBindingService } from './zju/zhiyun-binding.mjs';
 import { createZhiyunCollector } from './zju/zhiyun-collector.mjs';
+import { createZhiyunAutoSync } from './zju/zhiyun-auto-sync.mjs';
 import { createLlmStore } from './llm/config.mjs';
 import { testModelConnection } from './llm/client.mjs';
 import { reconcileSchedulesFromRemarks } from './llm/schedule-reconciler.mjs';
@@ -143,6 +144,7 @@ function mapLesson(row) {
     zhiyunBindingId: row.zhiyun_binding_id || '',
     mediaHash: row.media_hash || '',
     collectedAt: row.collected_at || '',
+    evidenceStatus: row.evidence_status || 'none',
     replayUrl: row.replay_url || '',
     asrStatus: row.asr_status || 'none',
     pptStatus: row.ppt_status || 'none',
@@ -467,9 +469,20 @@ export function createAppApi({
       fetchImpl
     });
 
+    const preservedNotes = parseJson(lesson.notes_json, {});
     const saved = persistAlignedLessonResult(db, lessonId, lesson.course_id, analysis, {
       modelUsed: model.model || model.name || ''
     });
+    // AI 解读是可选层：不能覆盖零模型证据与用户批注。
+    const afterRow = db.prepare('SELECT * FROM lessons WHERE id = ?').get(lessonId);
+    const afterNotes = parseJson(afterRow.notes_json, {});
+    if (preservedNotes && preservedNotes.manual) afterNotes.manual = preservedNotes.manual;
+    if (preservedNotes && preservedNotes.evidence) afterNotes.evidence = preservedNotes.evidence;
+    db.prepare('UPDATE lessons SET notes_json = ?, updated_at = ? WHERE id = ?').run(
+      JSON.stringify(afterNotes),
+      new Date().toISOString(),
+      lessonId
+    );
     knowledgeIndex.rebuild();
     return { saved, analysis };
   }
@@ -497,8 +510,14 @@ export function createAppApi({
     bindingService: zhiyunBinding,
     settingsStore,
     fetchImpl,
-    resolveModel: () => llmStore.resolveForRole('align') || timetableImporter.getActiveModel(),
     onAfterChange: () => knowledgeIndex.rebuild()
+  });
+
+  const zhiyunAutoSync = createZhiyunAutoSync({
+    db,
+    settingsStore,
+    bindingService: zhiyunBinding,
+    collector: zhiyunCollector
   });
 
   function activeZhiyunBinding(courseId) {
@@ -541,14 +560,17 @@ export function createAppApi({
       timetable: timetableImporter.getConfig(),
       zhiyun: {
         bindings: zhiyunBinding.listBindings(),
-        jobs: zhiyunCollector.listJobs()
+        jobs: zhiyunCollector.listJobs(),
+        sync: zhiyunAutoSync.getStatus()
       }
     });
   });
 
   route('PUT', /^\/api\/settings$/, async ({ req, res }) => {
     const patch = await readJson(req);
-    sendJson(res, 200, { settings: settingsStore.update(patch) });
+    const settings = settingsStore.update(patch);
+    if (patch && patch.zhiyunAutoSync !== undefined) zhiyunAutoSync.wake();
+    sendJson(res, 200, { settings });
   });
 
   route('GET', /^\/api\/timetable\/config$/, async ({ res }) => {
@@ -560,6 +582,16 @@ export function createAppApi({
     const result = await timetableImporter.importTimetable(body);
     if (result && result.ok && result.stored) {
       knowledgeIndex.rebuild();
+      const importedFromResult = Array.isArray(result.courses)
+        ? [...new Set(result.courses.map((course) => text(course.dbId)).filter(Boolean))]
+        : [];
+      const imported = importedFromResult.length
+        ? importedFromResult
+        : db
+            .prepare("SELECT id FROM courses WHERE is_demo = 0 AND source_ids LIKE '%yjsy%'")
+            .all()
+            .map((row) => row.id);
+      zhiyunAutoSync.onCoursesImported(imported);
     }
     sendJson(res, 200, result);
   });
@@ -574,11 +606,12 @@ export function createAppApi({
     sendJson(res, 200, {
       ok: true,
       bindings: zhiyunBinding.listBindings(),
-      jobs: zhiyunCollector.listJobs()
+      jobs: zhiyunCollector.listJobs(),
+      sync: zhiyunAutoSync.getStatus()
     });
   });
 
-  route('POST', /^\/api\/zhiyun\/discover$/, async ({ req, res }) => {
+  route('POST', /^\/api\/zhiyun\/discover$/,  async ({ req, res }) => {
     const body = await readJson(req);
     const course = requireCourse(text(body.courseId || body.course_id));
     const result = await zhiyunBinding.discover(course.id);
@@ -589,6 +622,7 @@ export function createAppApi({
     const body = await readJson(req);
     const course = requireCourse(text(body.courseId || body.course_id));
     const result = zhiyunBinding.bind(course.id, body);
+    zhiyunAutoSync.wake(course.id);
     sendJson(res, 200, result);
   });
 
@@ -604,6 +638,7 @@ export function createAppApi({
     const result = await zhiyunCollector.startCollection(course.id, {
       mode: text(body.mode) || 'update'
     });
+    if (result && result.ok && result.job) zhiyunAutoSync.noteManualJob(course.id, result.job.id);
     sendJson(res, 200, result);
   });
 
@@ -647,6 +682,26 @@ export function createAppApi({
       (item) => !item.lessonId || visibleIds.has(item.lessonId)
     );
     sendJson(res, 200, { ok: true, query: found.query, results, total: results.length });
+  });
+
+  route('GET', /^\/api\/zhiyun\/sync\/status$/, async ({ res, url }) => {
+    const courseId = text(url.searchParams.get('courseId'));
+    if (courseId) requireCourse(courseId);
+    sendJson(res, 200, {
+      ok: true,
+      ...zhiyunAutoSync.getStatus(courseId ? [courseId] : [])
+    });
+  });
+
+  route('POST', /^\/api\/zhiyun\/sync\/run$/, async ({ req, res }) => {
+    const body = await readJson(req);
+    const courseId = text(body.courseId || body.course_id);
+    if (courseId) requireCourse(courseId);
+    const result = await zhiyunAutoSync.runOnce({
+      force: body.force !== false,
+      courseIds: courseId ? [courseId] : []
+    });
+    sendJson(res, 200, { ok: true, ...result });
   });
 
   route('POST', /^\/api\/local-data\/clear$/, async ({ res }) => {
@@ -715,6 +770,7 @@ export function createAppApi({
     if (body.identityType !== undefined) {
       settingsStore.update({ identityType: text(body.identityType) });
     }
+    zhiyunAutoSync.wake();
     sendJson(res, 200, {
       vault: vault.getPublicStatus(),
       settings: settingsStore.getAll()
@@ -723,6 +779,7 @@ export function createAppApi({
 
   route('DELETE', /^\/api\/zju\/credentials$/, async ({ res }) => {
     vault.clearCredentials();
+    zhiyunAutoSync.wake();
     sendJson(res, 200, { vault: vault.getPublicStatus() });
   });
 
@@ -1661,6 +1718,11 @@ export function createAppApi({
     if (closed) return;
     closed = true;
     try {
+      zhiyunAutoSync.stop();
+    } catch {
+      /* 已关闭 */
+    }
+    try {
       timetableImporter.close();
     } catch {
       /* 已关闭 */
@@ -1671,6 +1733,8 @@ export function createAppApi({
       /* 已关闭 */
     }
   }
+
+  zhiyunAutoSync.start();
 
   return {
     handle,
@@ -1686,6 +1750,7 @@ export function createAppApi({
     timetableImporter,
     zhiyunBinding,
     zhiyunCollector,
+    zhiyunAutoSync,
     dataDir: resolvedDataDir
   };
 }
