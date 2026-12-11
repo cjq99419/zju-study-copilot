@@ -850,7 +850,22 @@ describe('renderLessonMarkdown', () => {
     assert.ok(markdown.includes('### P.12 二叉树的性质'));
     assert.ok(markdown.includes('- 第 i 层最多 2^{i-1} 个结点'));
     assert.ok(markdown.includes('- **老师口述补充**：满二叉树与完全二叉树不是一回事'));
-    assert.ok(markdown.includes('- [▶ 00:30:00](https://classroom.example.edu/replay/ds-2)'));
+    assert.ok(markdown.includes('- [▶ 00:30:00](https://classroom.example.edu/replay/ds-2#t=1800)'));
+  });
+
+  test('多页幻灯片的回放链接分别附带独立 #t=<秒> 定位锚点', () => {
+    const multiSlideLesson = {
+      ...lesson,
+      slides_json: JSON.stringify([
+        { page: 35, title: '文献综述', createdSec: 1445 },
+        { page: 38, title: '研究缺口', createdSec: 1787 },
+        { page: 40, title: '实证假设', createdSec: 1800 }
+      ])
+    };
+    const rendered = renderLessonMarkdown(course, multiSlideLesson, []);
+    assert.ok(rendered.includes('- [▶ 00:24:05](https://classroom.example.edu/replay/ds-2#t=1445)'));
+    assert.ok(rendered.includes('- [▶ 00:29:47](https://classroom.example.edu/replay/ds-2#t=1787)'));
+    assert.ok(rendered.includes('- [▶ 00:30:00](https://classroom.example.edu/replay/ds-2#t=1800)'));
   });
 
   test('作业清单是可勾选的 Markdown checkbox', () => {

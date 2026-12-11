@@ -105,6 +105,13 @@ function replayUrlOf(lesson) {
   return toStringValue(field(lesson, 'replay_url', 'replayUrl'));
 }
 
+function replayUrlAt(url, seconds) {
+  const base = toStringValue(url).trim().split('#')[0];
+  if (!base) return '';
+  const whole = Number(seconds);
+  return Number.isFinite(whole) && whole > 0 ? `${base}#t=${Math.floor(whole)}` : base;
+}
+
 function notesOf(lesson) {
   return parseJsonValue(field(lesson, 'notes_json', 'notes'), {}) || {};
 }
@@ -229,7 +236,8 @@ export function renderLessonMarkdown(course, lesson, assignments = []) {
     const hasTiming = (Number.isFinite(seconds) && seconds > 0) || (Number.isFinite(endSec) && endSec > 0) || Boolean(replayUrl);
     const timestamp = hasTiming ? formatReplayTimestamp(seconds) : '';
     if (timestamp) {
-      lines.push(replayUrl ? `- [▶ ${timestamp}](${replayUrl})` : `- ▶ ${timestamp}`);
+      const targetReplayUrl = replayUrl ? replayUrlAt(replayUrl, seconds) : '';
+      lines.push(targetReplayUrl ? `- [▶ ${timestamp}](${targetReplayUrl})` : `- ▶ ${timestamp}`);
     }
     lines.push('');
   }

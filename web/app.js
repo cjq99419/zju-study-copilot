@@ -1214,7 +1214,15 @@
         </button>`;
       }
     });
-    listEl.innerHTML = items.length ? html : `<div class="cmdk-empty">没有匹配的命令或知识条目</div>`;
+    const qTrim = String(state.command.query || "").trim();
+    const emptyMsg =
+      qTrim.length >= 2 && !state.command.searching
+        ? `<div class="cmdk-empty">
+            <div>未命中课堂转写、批注或文本课件</div>
+            <div class="cmdk-empty-hint">智云课堂 PPT 为原图截图（暂不含图内文字 OCR）；建议改搜老师口头原话关键词或个人批注。</div>
+          </div>`
+        : `<div class="cmdk-empty">没有匹配的命令或知识条目</div>`;
+    listEl.innerHTML = items.length ? html : emptyMsg;
   };
 
   const renderCommandPalette = () => {
@@ -1235,11 +1243,11 @@
       root.innerHTML = `<div class="cmdk" role="dialog" aria-modal="true" aria-label="全局检索与命令面板">
         <div class="cmdk-input">
           ${ICONS.search}
-          <input id="command-input" type="text" placeholder="搜索课程、PPT 内容、课堂原话、批注或作业…" value="${esc(state.command.query)}" autocomplete="off" spellcheck="false" />
+          <input id="command-input" type="text" placeholder="搜课堂原话（ASR）、批注、作业或本地文本课件…" value="${esc(state.command.query)}" autocomplete="off" spellcheck="false" />
           <span id="command-status"><span class="kbd">ESC</span></span>
         </div>
         <div class="cmdk-list" id="command-list"></div>
-        <div class="cmdk-foot"><span>↑↓ 选择</span><span>↵ 定位</span><span>输入 2 字以上检索全库 PPT、原话与批注</span></div>
+        <div class="cmdk-foot"><span>↑↓ 选择</span><span>↵ 定位</span><span>检索转写、批注与文本课件（智云图片不含 OCR）</span></div>
       </div>`;
       const input = document.getElementById("command-input");
       if (input) {
@@ -2634,9 +2642,28 @@
         const detail = state.details.get(course.id);
         const lessons = asArray(detail && detail.lessons);
         const lessonCount = Math.max(lessons.length, Number(pick(course, "lessonCount", "lesson_count")) || 0);
+        const loadedReadyLessons = lessons.filter(
+          (lesson) => asArray(pick(lesson, "slides")).length > 0 || asArray(pick(lesson, "asr")).length > 0
+        ).length;
+        const readyLessonCount = Math.max(
+          loadedReadyLessons,
+          Number(pick(course, "readyLessonCount", "ready_lesson_count")) || 0
+        );
         const loadedSlideTotal = lessons.reduce((sum, lesson) => sum + asArray(pick(lesson, "slides")).length, 0);
         const slideTotal = Math.max(loadedSlideTotal, Number(pick(course, "slideCount", "slide_count")) || 0);
         const sessionCount = Math.max(scheduledSessions(course).length, lessonCount);
+        const lessonDisplay =
+          readyLessonCount > 0
+            ? sessionCount > readyLessonCount
+              ? `${readyLessonCount}/${sessionCount} 讲`
+              : `${readyLessonCount} 讲`
+            : sessionCount > 0
+              ? `0/${sessionCount} 讲`
+              : "0 讲";
+        const lessonHint =
+          sessionCount > readyLessonCount
+            ? `已有课件/转写 ${readyLessonCount} 讲，共 ${sessionCount} 讲（含待发布或排课占位）`
+            : "";
         const binding = zhiyunBindingFor(course.id);
         const sync = zhiyunSyncFor(course.id);
         const statusBadges = [];
@@ -2645,14 +2672,22 @@
           if (sync.status === "needs_binding") statusBadges.push('<span class="badge badge-amber">待确认课堂</span>');
           else if (sync.status === "auth_required") statusBadges.push('<span class="badge badge-rose">需重新登录</span>');
           else if (["queued", "running"].includes(sync.status)) statusBadges.push('<span class="badge badge-blue">后台采集中</span>');
-          else if (sync.status === "ready") statusBadges.push('<span class="badge badge-emerald">资料已就绪</span>');
-          else if (sync.status === "partial") statusBadges.push('<span class="badge badge-amber">部分就绪</span>');
+          else if (sync.status === "ready") {
+            if (readyLessonCount > 0 && sessionCount > readyLessonCount) {
+              statusBadges.push(`<span class="badge badge-emerald">已采 ${readyLessonCount} 讲</span>`);
+            } else if (readyLessonCount > 0) {
+              statusBadges.push('<span class="badge badge-emerald">资料已就绪</span>');
+            } else {
+              statusBadges.push('<span class="badge badge-neutral">暂未发布</span>');
+            }
+          } else if (sync.status === "partial") statusBadges.push('<span class="badge badge-amber">部分就绪</span>');
           else if (sync.status === "failed") statusBadges.push('<span class="badge badge-rose">后台失败</span>');
         }
         if (pick(course, "isDemo", "is_demo")) statusBadges.push('<span class="badge badge-violet">示例</span>');
         if (!statusBadges.length) {
           const matCount = Number(pick(course, "materialCount", "material_count")) || 0;
-          if (lessonCount > 0) statusBadges.push(`<span class="badge badge-emerald">已入库 ${lessonCount} 讲</span>`);
+          if (readyLessonCount > 0) statusBadges.push(`<span class="badge badge-emerald">已入库 ${readyLessonCount} 讲</span>`);
+          else if (lessonCount > 0) statusBadges.push(`<span class="badge badge-neutral">已建 ${lessonCount} 讲</span>`);
           else if (matCount > 0) statusBadges.push(`<span class="badge badge-neutral">已上传 ${matCount} 份</span>`);
           else statusBadges.push(`<span class="badge badge-neutral">${courseIsYjsy(course) ? "待采集" : "暂无资料"}</span>`);
         }
@@ -2660,12 +2695,12 @@
           <span class="course-row-main">
             <span class="course-row-dot" style="--course-color:${esc(course.color || "#1D4ED8")}"></span>
             <span class="course-row-text">
-              <b>${esc(course.name)}${course.code ? `<span class="course-row-code">${esc(course.code)}</span>` : ""}</b>
+              <b>${esc(course.name)}</b>
               <small>${esc([course.teacher, course.location].filter(Boolean).join(" · ") || "教师 / 地点待同步")}</small>
             </span>
           </span>
           <span class="course-row-meta">${esc(course.semester || "—")}</span>
-          <span class="course-row-stat">${sessionCount} 讲</span>
+          <span class="course-row-stat" ${lessonHint ? `title="${esc(lessonHint)}"` : ""}>${lessonDisplay}</span>
           <span class="course-row-stat">${slideTotal} 页</span>
           <span class="course-row-status">${statusBadges.join("")}</span>
           <span class="course-row-arrow">${ICONS.arrowRight}</span>
@@ -3957,6 +3992,11 @@
             : `<span>${asr.length} 段原始 ASR</span>`
         }
         ${taggedCount ? `<span>已标记 ${taggedCount} 页</span>` : ""}
+        ${
+          slides.some((s) => (s.imgUrl || s.img_url) && !String(s.text || "").trim() && !asArray(pick(s, "pptBullets", "ppt_bullets")).length)
+            ? `<span>智云截图（检索覆盖转写与批注，不含图内 OCR）</span>`
+            : ""
+        }
         ${replayUrl ? `<span>含智云回放链接（需浏览器登录浙大通行证）</span>` : studioAudioSrc ? `<span>支持页内时间点播放</span>` : ""}
       </div>
       ${
@@ -7994,6 +8034,7 @@
   const renderAll = (options = {}) => {
     const onboarding = onboardingActive() || state.forceOnboarding;
     document.body.classList.toggle("is-onboarding", onboarding);
+    document.body.classList.toggle("is-onboarding-confirm", Boolean(onboarding && state.timetable.preview));
     renderSidebar();
     renderTopbar();
     const viewChanged = state.lastRenderedView !== `${state.view}:${state.activeCourseId}:${state.activeLessonId}`;
