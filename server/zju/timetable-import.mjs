@@ -11,7 +11,7 @@
  *
  * 设计约定：
  *  - 密码只用于登录，不写日志；成功后交给 vault 加密保存；
- *  - 高级模式模型优先读取「自定义覆盖」，否则读取 .env / ../.data/assistant.env；
+ *  - 高级模式模型优先读取「自定义覆盖」，否则读取项目根目录 .env；
  *  - 接口响应绝不包含 API Key；
  *  - 校准失败时回退教务原始结构化数据，并在 warning 中说明。
  */
@@ -101,10 +101,7 @@ export function parseEnvFile(filePath) {
  */
 export function resolveBuiltinLlmModel({
   env = process.env,
-  envFiles = [
-    path.join(PROJECT_ROOT, '.env'),
-    path.resolve(PROJECT_ROOT, '../.data/assistant.env'),
-  ],
+  envFiles = [path.join(PROJECT_ROOT, '.env')],
 } = {}) {
   const merged = {};
   for (const file of envFiles) {

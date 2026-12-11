@@ -73,10 +73,7 @@ export function parseEnvFile(filePath) {
 
 export function resolveBuiltinLlmModel({
   env = process.env,
-  envFiles = [
-    path.resolve(__dirname, '../.env'),
-    path.resolve(__dirname, '../../.data/assistant.env')
-  ]
+  envFiles = [path.resolve(__dirname, '../.env')]
 } = {}) {
   const merged = {};
   for (const file of envFiles) {
