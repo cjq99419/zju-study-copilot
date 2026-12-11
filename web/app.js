@@ -790,14 +790,19 @@
           asArray(pick(lesson, "slides")).length > 0 ||
           asArray(pick(lesson, "asr")).length > 0
       )
-      .map(({ course, lesson }) => ({
-        courseId: (course && course.id) || "",
-        courseName: (course && course.name) || "",
-        courseColor: (course && course.color) || "#1D4ED8",
-        lessonId: lesson.id,
-        indexNum: pick(lesson, "indexNum", "index_num") || "",
-        sub: formatLessonTitle(lesson)
-      }));
+      .map(({ course, lesson }) => {
+        const sc = asArray(pick(lesson, "slides")).length;
+        const dt = String(pick(lesson, "date") || "").slice(5, 10);
+        const subParts = [dt, sc ? `${sc} 页` : ""].filter(Boolean);
+        return {
+          courseId: (course && course.id) || "",
+          courseName: (course && course.name) || "",
+          courseColor: (course && course.color) || "#1D4ED8",
+          lessonId: lesson.id,
+          indexNum: pick(lesson, "indexNum", "index_num") || "",
+          sub: subParts.length ? subParts.join(" · ") : formatLessonTitle(lesson)
+        };
+      });
     const seenShortcutIds = new Set(loadedShortcuts.map((s) => s.lessonId));
     for (const item of asArray(state.recentLessons)) {
       if (!item || !item.id || seenShortcutIds.has(item.id)) continue;
@@ -1109,7 +1114,9 @@
       }
       if (targetPage) {
         const el = document.getElementById(`slide-card-${targetPage}`);
-        if (el) el.scrollIntoView({ behavior: "auto", block: "center" });
+        if (el) el.scrollIntoView({ behavior: "auto", block: "start" });
+        const navItem = document.querySelector(`.slide-nav-item[data-select-slide="${targetPage}"]`);
+        if (navItem) navItem.scrollIntoView({ behavior: "auto", block: "nearest" });
       }
     };
     requestAnimationFrame(() => {
@@ -8463,7 +8470,7 @@
             : `<div class="empty-state" style="padding:28px 10px"><strong>搜索课堂原话</strong><span>输入老师说过的一句话、术语或页码，结果会定位到讲次、页码和时间点。</span></div>`;
     openModal(`<div class="modal-card zy-modal zy-search-modal">
       <div class="modal-header">
-        <div><div class="modal-kicker">原话检索</div><h2 class="modal-title">检索这门课</h2><p class="modal-subtitle">搜 PPT 原文与课堂原始转写；结果可直接回到对应页面。</p></div>
+        <div><div class="modal-kicker">原话检索</div><h2 class="modal-title">检索这门课</h2><p class="modal-subtitle">搜课堂原始转写、个人批注与本地文本课件（智云原图不含 OCR）；结果可直接回到对应页面。</p></div>
         <button type="button" class="icon-btn" data-close-modal aria-label="关闭">${ICONS.close}</button>
       </div>
       <div class="modal-body">
@@ -9694,6 +9701,8 @@
         const jumpToCard = () => {
           const card = document.getElementById(`slide-card-${page}`);
           if (card) card.scrollIntoView({ behavior: "auto", block: "start" });
+          const navItem = document.querySelector(`.slide-nav-item[data-select-slide="${page}"]`);
+          if (navItem) navItem.scrollIntoView({ behavior: "auto", block: "nearest" });
         };
         requestAnimationFrame(() => {
           jumpToCard();

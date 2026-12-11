@@ -246,29 +246,31 @@ export function renderLessonMarkdown(course, lesson, assignments = []) {
     lines.push('> 本次课还没有对齐过的幻灯片记录。');
     lines.push('');
   }
+  let skippedSilentSlides = 0;
   for (const slide of slides) {
     const page = Number(field(slide, 'page')) || 0;
-    const slideTitle = toStringValue(field(slide, 'title'));
+    const slideTitle = toStringValue(field(slide, 'title')).trim();
+    const bullets = asArray(field(slide, 'pptBullets', 'ppt_bullets'));
+    const aiNote = toStringValue(field(slide, 'aiNote', 'ai_note'));
+    const teacherNote = aiNote || toStringValue(field(slide, 'teacherNote', 'teacher_note'));
+    const asrExcerpt = toStringValue(field(slide, 'asrExcerpt', 'asr_excerpt'));
+    const pageManual = page ? manualPageMap.get(page) : null;
+    const mText = pageManual ? toStringValue(field(pageManual, 'text')) : '';
+    const mTag = pageManual ? tagNames[toStringValue(field(pageManual, 'tag'))] || '' : '';
+    const hasSlideContent = Boolean(slideTitle || bullets.length || teacherNote || asrExcerpt || mText || mTag);
+    if (!hasSlideContent && slides.length > 10) {
+      skippedSilentSlides += 1;
+      continue;
+    }
+
     const heading = page ? `### P.${pad(page)}${slideTitle ? ` ${slideTitle}` : ''}` : `### ${slideTitle || '幻灯片'}`;
     lines.push(heading);
 
-    const bullets = asArray(field(slide, 'pptBullets', 'ppt_bullets'));
     for (const bullet of bullets) lines.push(`- ${toStringValue(bullet)}`);
-
-    const aiNote = toStringValue(field(slide, 'aiNote', 'ai_note'));
-    const teacherNote = aiNote || toStringValue(field(slide, 'teacherNote', 'teacher_note'));
     if (teacherNote) lines.push(`- **${aiNote ? 'AI 整理要点' : '老师口述补充'}**：${teacherNote}`);
-
-    const asrExcerpt = toStringValue(field(slide, 'asrExcerpt', 'asr_excerpt'));
     if (asrExcerpt) lines.push(`- **课堂原话摘录**：${asrExcerpt}`);
-
-    const pageManual = page ? manualPageMap.get(page) : null;
-    if (pageManual) {
-      const mText = toStringValue(field(pageManual, 'text'));
-      const mTag = tagNames[toStringValue(field(pageManual, 'tag'))] || '';
-      if (mText || mTag) {
-        lines.push(`- **我的批注**：${mTag ? `[${mTag}] ` : ''}${mText || '已标记'}`);
-      }
+    if (mText || mTag) {
+      lines.push(`- **我的批注**：${mTag ? `[${mTag}] ` : ''}${mText || '已标记'}`);
     }
 
     const seconds = Number(field(slide, 'createdSec', 'created_sec', 'startSec', 'start_sec'));
@@ -279,6 +281,10 @@ export function renderLessonMarkdown(course, lesson, assignments = []) {
       const targetReplayUrl = replayUrl ? replayUrlAt(replayUrl, seconds) : '';
       lines.push(targetReplayUrl ? `- [▶ ${timestamp}](${targetReplayUrl})` : `- ▶ ${timestamp}`);
     }
+    lines.push('');
+  }
+  if (skippedSilentSlides > 0) {
+    lines.push(`> 已自动略过 ${skippedSilentSlides} 页无转写、无文字且无批注的纯截屏页。`);
     lines.push('');
   }
 
@@ -757,7 +763,7 @@ export function exportToObsidianVault(db, vaultDir, { courseIds = [] } = {}) {
     '',
     `> ${ROOT_INDEX_MARKER}，共 ${courses.length} 门课程。`,
     '',
-    '> 本文件由求是学伴维护，重新导出会覆盖同名文件。',
+    '> 本索引文件由求是学伴维护，重新导出仅更新本索引及对应课程笔记，不会改动库内其他手写文件。',
     ''
   ];
   for (const entry of indexEntries) {

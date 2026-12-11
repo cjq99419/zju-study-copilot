@@ -2402,6 +2402,9 @@ body.is-onboarding .workspace:has(.tlt-onboard.is-confirm) {
   font-size: 12px;
   color: var(--amber);
 }
+.tlt-confirm .tlt-block:not([data-tt-confirm-toggle]) {
+  cursor: default;
+}
 .tlt-confirm-empty {
   display: flex;
   align-items: center;
@@ -3147,6 +3150,7 @@ body.is-onboarding .workspace:has(.tlt-onboard.is-confirm) {
   flex-direction: column;
   gap: 16px;
   transition: border-color 0.15s ease;
+  scroll-margin-top: 84px;
 }
 .aligned-card.is-selected {
   border-color: var(--accent-border);
