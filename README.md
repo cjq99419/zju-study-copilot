@@ -7,7 +7,7 @@
 [![Node](https://img.shields.io/badge/node-%E2%89%A522-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Dependencies](https://img.shields.io/badge/npm%20dependencies-0-brightgreen)](package.json)
 [![Storage](https://img.shields.io/badge/data-100%25%20local-5e6ad2)](#隐私与安全)
-[![Tests](https://img.shields.io/badge/tests-191%20passing-brightgreen)](tests)
+[![Tests](https://img.shields.io/badge/tests-192%20passing-brightgreen)](tests)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 </div>

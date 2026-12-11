@@ -1973,4 +1973,47 @@ describe('ZJU Study Copilot HTTP + SSE API', () => {
     assert.equal(target.readyLessonCount, 2);
     assert.equal(target.slideCount, 3);
   });
+
+  test('有完整 ASR 时智云截图页不再用 asrExcerpt 制造重复的 PPT 命中', async () => {
+    const cRes = await ctx.request('/api/courses', { method: 'POST', body: { name: '系统工程去重验证' } });
+    const cid = cRes.json.course.id;
+    ctx.api.db.prepare(
+      `INSERT INTO lessons (id, course_id, index_num, title, date, slides_json, asr_json, evidence_status, ppt_status, asr_status, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      'sys-dedupe-1',
+      cid,
+      1,
+      '第 1 讲 精益跃迁',
+      '2026-12-05',
+      JSON.stringify([
+        {
+          page: 34,
+          imgUrl: 'https://example.edu/p34.png',
+          createdSec: 2428,
+          endSec: 2500,
+          asrExcerpt: '啊，组织呢从铜牌到银牌到金牌的不断跃迁，让这个轮子呢风火轮的高速运转。'
+        }
+      ]),
+      JSON.stringify([
+        {
+          startSec: 2465,
+          endSec: 2478,
+          text: '啊，组织呢从铜牌到银牌到金牌的不断跃迁，让这个轮子呢风火轮的高速运转。'
+        }
+      ]),
+      'ready',
+      'ready',
+      'ready',
+      '2026-12-05T10:00:00Z'
+    );
+    ctx.api.knowledgeIndex.rebuild();
+
+    const searchRes = await ctx.request('/api/search?q=' + encodeURIComponent('风火轮') + '&courseIds=' + encodeURIComponent(cid));
+    assert.equal(searchRes.status, 200);
+    assert.equal(searchRes.json.results.length, 1);
+    assert.equal(searchRes.json.results[0].docType, 'asr');
+    assert.equal(searchRes.json.results[0].page, 34);
+    assert.equal(searchRes.json.results[0].timestampSec, 2465);
+  });
 });

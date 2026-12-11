@@ -271,6 +271,11 @@ export function createKnowledgeIndex(db) {
       }
     }
 
+    const asrList = parseJsonValue(lesson.asr_json, []);
+    const hasLessonAsr =
+      Array.isArray(asrList) &&
+      asrList.some((seg) => seg && typeof seg === 'object' && Boolean(asText(seg.text).trim()));
+
     const slides = parseJsonValue(lesson.slides_json, []);
     if (Array.isArray(slides)) {
       for (const slide of slides) {
@@ -283,7 +288,7 @@ export function createKnowledgeIndex(db) {
         if (bullets.length) slideLines.push(`PPT 要点：\n${bullets.map((item) => `- ${item}`).join('\n')}`);
         const pageNote = asText(slide.aiNote || slide.teacherNote);
         if (pageNote) slideLines.push(`AI 整理要点：${pageNote}`);
-        if (slide.asrExcerpt) slideLines.push(`课堂原话摘录：${asText(slide.asrExcerpt)}`);
+        if (slide.asrExcerpt && !hasLessonAsr) slideLines.push(`课堂原话摘录：${asText(slide.asrExcerpt)}`);
         const personal = manualPageNotes.get(page);
         if (personal) {
           const tagLabel = TAG_LABELS[String(personal.tag || '')] || '';
