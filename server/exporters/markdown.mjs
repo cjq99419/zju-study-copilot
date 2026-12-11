@@ -188,19 +188,19 @@ export function renderLessonMarkdown(course, lesson, assignments = []) {
   }
   lines.push('');
 
-  lines.push('## 课堂摘要');
-  lines.push('');
-  lines.push(summary ? summary.trim() : '> 本次课暂无已保存的摘要。');
-  lines.push('');
-
-  lines.push('## 本节要点');
-  lines.push('');
-  if (takeaways.length) {
-    for (const item of takeaways) lines.push(`- ${toStringValue(item)}`);
-  } else {
-    lines.push('> 暂无提取出的要点。');
+  if (summary && summary.trim()) {
+    lines.push('## 课堂摘要');
+    lines.push('');
+    lines.push(summary.trim());
+    lines.push('');
   }
-  lines.push('');
+
+  if (takeaways.length) {
+    lines.push('## 本节要点');
+    lines.push('');
+    for (const item of takeaways) lines.push(`- ${toStringValue(item)}`);
+    lines.push('');
+  }
 
   lines.push('## 幻灯片对齐笔记');
   lines.push('');

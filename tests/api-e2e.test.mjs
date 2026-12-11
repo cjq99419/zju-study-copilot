@@ -1731,4 +1731,131 @@ describe('ZJU Study Copilot HTTP + SSE API', () => {
     assert.equal(distRes.status, 200);
     assert.ok(distRes.json.lesson.asr.every((seg) => Number.isInteger(seg.page) && seg.page >= 1));
   });
+
+  test('双周课在空周新建本地复习讲次不会在 .ics 产生幽灵早课，且作业支持原地改期编辑', async () => {
+    await ctx.request('/api/settings', { method: 'PUT', body: { localTermStart: '2026-09-14' } });
+    const cRes = await ctx.request('/api/courses', {
+      method: 'POST',
+      body: {
+        name: '统计学习读书课',
+        schedule: [
+          {
+            dayOfWeek: 5,
+            startPeriod: 1,
+            endPeriod: 2,
+            startTime: '08:00',
+            endTime: '09:35',
+            weeks: '1-16双周',
+            room: '玉泉教七 201'
+          }
+        ]
+      }
+    });
+    const cid = cRes.json.course.id;
+
+    // 在第 1 周（单周，无排课）的周五 2026-09-18 新建本地复习讲次（无 startTime）
+    const up = await ctx.request(`/api/courses/${encodeURIComponent(cid)}/materials`, {
+      method: 'POST',
+      body: {
+        lessonTitle: '第 1 讲 交叉验证复习',
+        lessonDate: '2026-09-18',
+        name: 'cv.md',
+        textContent: '# 交叉验证\n- 防止数据泄露'
+      }
+    });
+    assert.equal(up.status, 200);
+
+    const icsRes = await ctx.request(`/api/export/ics?courseId=${encodeURIComponent(cid)}`);
+    assert.equal(icsRes.status, 200);
+    // 严格只应有 8 次双周课，不应在第 1 周周五 2026-09-18 多出一节早课
+    const totalClassEvents = (icsRes.text.match(/BEGIN:VEVENT/g) || []).length;
+    assert.equal(totalClassEvents, 8, `期望严格 8 个双周排课事件，实际 ${totalClassEvents}`);
+    assert.ok(!icsRes.text.includes('20260918'), '单周空课日不应生成幽灵上课事件');
+    assert.ok(icsRes.text.includes('DTSTART;TZID=Asia/Shanghai:20260925T080000'));
+
+    // 作业原地编辑改期与更新要求
+    const createdHw = await ctx.request('/api/assignments', {
+      method: 'POST',
+      body: {
+        courseId: cid,
+        title: '交叉验证作业',
+        dueDate: '2026-09-20',
+        dueTime: '23:00',
+        submitMethod: '课程群 PDF',
+        description: '初版要求'
+      }
+    });
+    const hwId = createdHw.json.assignment.id;
+    const patched = await ctx.request(`/api/assignments/${encodeURIComponent(hwId)}`, {
+      method: 'PATCH',
+      body: {
+        dueDate: '2026-09-21',
+        dueTime: '23:59',
+        submitMethod: '学在浙大 PDF',
+        description: '老师顺延一天并补充误差曲线图'
+      }
+    });
+    assert.equal(patched.status, 200);
+    assert.equal(patched.json.assignment.dueDate, '2026-09-21');
+    assert.equal(patched.json.assignment.dueTime, '23:59');
+    assert.equal(patched.json.assignment.submitMethod, '学在浙大 PDF');
+    const searchUpdated = await ctx.request('/api/search?q=' + encodeURIComponent('误差曲线图'));
+    assert.ok(searchUpdated.json.results.some((r) => r.id === `assignment:${hwId}`));
+  });
+
+  test('按排课讲次号上传自动保留一致的 indexNum（第 6 讲不会变成第 2 讲）', async () => {
+    const cRes = await ctx.request('/api/courses', { method: 'POST', body: { name: '研究方法' } });
+    const cid = cRes.json.course.id;
+    const first = await ctx.request(`/api/courses/${encodeURIComponent(cid)}/materials`, {
+      method: 'POST',
+      body: { lessonTitle: '第 1 讲 导论', name: 'ch1.md', textContent: '# 导论\n- 基本概念' }
+    });
+    assert.equal(first.json.lesson.indexNum, 1);
+
+    const sixth = await ctx.request(`/api/courses/${encodeURIComponent(cid)}/materials`, {
+      method: 'POST',
+      body: {
+        lessonIndex: 6,
+        lessonTitle: '第 6 讲 配对实验与稳健估计',
+        lessonDate: '2026-11-27',
+        name: 'ch6.md',
+        textContent: '# 配对实验\n- 控制混杂变量'
+      }
+    });
+    assert.equal(sixth.status, 200);
+    assert.equal(sixth.json.lesson.indexNum, 6);
+  });
+
+  test('删除本地附件同步移除其导入的课件页与全文检索命中，且 ASR 检索不串匹配课次标题', async () => {
+    const cRes = await ctx.request('/api/courses', { method: 'POST', body: { name: '图论' } });
+    const cid = cRes.json.course.id;
+    const up1 = await ctx.request(`/api/courses/${encodeURIComponent(cid)}/materials`, {
+      method: 'POST',
+      body: { lessonTitle: '第 1 讲 匹配理论', name: 'match.md', textContent: '# 霍尔定理\n- 完备匹配条件' }
+    });
+    const lid = up1.json.lesson.id;
+    const up2 = await ctx.request(`/api/courses/${encodeURIComponent(cid)}/materials`, {
+      method: 'POST',
+      body: { lessonId: lid, name: 'coloring.md', textContent: '# 图的着色\n- 奇环决定二部图' }
+    });
+    assert.equal(up2.json.lesson.slides.length, 2);
+
+    const beforeDel = await ctx.request('/api/search?q=' + encodeURIComponent('奇环'));
+    assert.ok(beforeDel.json.results.some((r) => r.lessonId === lid));
+
+    const del = await ctx.request(`/api/materials/${encodeURIComponent(up2.json.material.id)}`, { method: 'DELETE' });
+    assert.equal(del.status, 200);
+
+    const afterLesson = await ctx.request(`/api/lessons/${encodeURIComponent(lid)}`);
+    assert.equal(afterLesson.json.lesson.slides.length, 1);
+    const afterSearch = await ctx.request('/api/search?q=' + encodeURIComponent('奇环'));
+    assert.equal(afterSearch.json.results.length, 0);
+
+    // ASR 检索只匹配实际语音正文，不把同讲未提该词的字幕段串出来
+    await ctx.request(`/api/courses/${encodeURIComponent(cid)}`, { method: 'DELETE' });
+    await ctx.request('/api/demo/seed', { method: 'POST', body: {} });
+    const gradSearch = await ctx.request('/api/search?q=' + encodeURIComponent('渐进') + '&courseIds=demo-course-ds&docTypes=asr');
+    assert.equal(gradSearch.json.results.length, 1);
+    assert.ok(gradSearch.json.results.every((r) => String(r.snippet || '').includes('渐进')));
+  });
 });

@@ -62,6 +62,7 @@
     slideOnlyTagged: false,
     highlightAsrSec: null,
     showFullAsr: false,
+    editingAsrAlignment: false,
     lessonLoadSeq: 0,
     copilotSearch: { mode: "chat", query: "", results: [], loading: false },
     sidebarCollapsed: false,
@@ -805,10 +806,15 @@
 
     const footNav = document.getElementById("sidebar-foot-nav");
     if (footNav) {
-      footNav.innerHTML = `<button type="button" class="nav-item ${state.view === "copilot" ? "is-active" : ""}" data-nav="copilot" title="AI 溯源问答">
+      const hasAiModel = Boolean(activeCopilotModel());
+      footNav.innerHTML = `${
+        hasAiModel
+          ? `<button type="button" class="nav-item ${state.view === "copilot" ? "is-active" : ""}" data-nav="copilot" title="AI 溯源问答">
         <span class="nav-icon">${ICONS.sparkles}</span>
         <span class="nav-label">AI 助教</span>
-      </button>
+      </button>`
+          : ""
+      }
       <button type="button" class="nav-item ${state.view === "settings" ? "is-active" : ""}" data-nav="settings" title="设置">
         <span class="nav-icon">${ICONS.settings}</span>
         <span class="nav-label">设置</span>
@@ -906,10 +912,11 @@
   };
 
   const commandBaseItems = () => {
+    const hasAiModel = Boolean(activeCopilotModel());
     const items = [
       { id: "nav-timetable", group: "跳转", label: "我的课表", hint: "课表与待办 DDL", icon: "calendar", action: { nav: "timetable" } },
       { id: "nav-courses", group: "跳转", label: "课程资料", hint: "课程与课件", icon: "book", action: { nav: "courses" } },
-      { id: "nav-copilot", group: "跳转", label: "AI 助教", hint: "可溯源问答", icon: "sparkles", action: { nav: "copilot" } },
+      ...(hasAiModel ? [{ id: "nav-copilot", group: "跳转", label: "AI 助教", hint: "可溯源问答", icon: "sparkles", action: { nav: "copilot" } }] : []),
       { id: "nav-settings", group: "跳转", label: "设置", hint: "账号 / 模型", icon: "settings", action: { action: "settings" } }
     ];
     for (const course of state.courses) {
@@ -1062,17 +1069,22 @@
       state.showFullAsr = true;
     }
     renderAll({ keepScroll: true });
-    requestAnimationFrame(() => {
+    const scrollTarget = () => {
       const hitEl = document.getElementById("studio-asr-hit");
       if (hitEl) {
-        hitEl.scrollIntoView({ behavior: "smooth", block: "center" });
+        hitEl.scrollIntoView({ behavior: "auto", block: "center" });
         return;
       }
       if (targetPage) {
         const el = document.getElementById(`slide-card-${targetPage}`);
-        if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+        if (el) el.scrollIntoView({ behavior: "auto", block: "center" });
       }
+    };
+    requestAnimationFrame(() => {
+      scrollTarget();
+      requestAnimationFrame(scrollTarget);
     });
+    setTimeout(scrollTarget, 120);
   };
 
   const openSearchResult = async (hit) => {
@@ -1430,8 +1442,13 @@
       const canJump = Boolean(evidence.courseId && evidence.lessonId);
       const safeEvidenceReplay = safeHref(evidence.replayUrl || "");
       const realEvidenceReplay = safeEvidenceReplay && !isPlaceholderReplayUrl(safeEvidenceReplay);
+      const hwEditId =
+        docType === "assignment" && String(evidence.id || "").startsWith("assignment:")
+          ? String(evidence.id).slice("assignment:".length)
+          : "";
       footer.innerHTML = `
         <button type="button" class="btn btn-secondary btn-sm" data-close-drawer>关闭</button>
+        ${hwEditId ? `<button type="button" class="btn btn-secondary btn-sm" data-edit-hw="${esc(hwEditId)}">编辑作业</button>` : ""}
         ${
           realEvidenceReplay
             ? `<a class="btn btn-ghost btn-sm" href="${esc(safeEvidenceReplay)}" target="_blank" rel="noreferrer noopener">${ICONS.external} 打开智云回放</a>`
@@ -2603,8 +2620,9 @@
       .map((course) => {
         const detail = state.details.get(course.id);
         const lessons = asArray(detail && detail.lessons);
+        const lessonCount = Math.max(lessons.length, Number(pick(course, "lessonCount", "lesson_count")) || 0);
         const slideTotal = lessons.reduce((sum, lesson) => sum + asArray(pick(lesson, "slides")).length, 0);
-        const sessionCount = Math.max(scheduledSessions(course).length, lessons.length);
+        const sessionCount = Math.max(scheduledSessions(course).length, lessonCount);
         const binding = zhiyunBindingFor(course.id);
         const sync = zhiyunSyncFor(course.id);
         const statusBadges = [];
@@ -2618,7 +2636,12 @@
           else if (sync.status === "failed") statusBadges.push('<span class="badge badge-rose">后台失败</span>');
         }
         if (pick(course, "isDemo", "is_demo")) statusBadges.push('<span class="badge badge-violet">示例</span>');
-        if (!statusBadges.length) statusBadges.push('<span class="badge badge-neutral">待采集</span>');
+        if (!statusBadges.length) {
+          const matCount = Number(pick(course, "materialCount", "material_count")) || 0;
+          if (lessonCount > 0) statusBadges.push(`<span class="badge badge-emerald">已入库 ${lessonCount} 讲</span>`);
+          else if (matCount > 0) statusBadges.push(`<span class="badge badge-neutral">已上传 ${matCount} 份</span>`);
+          else statusBadges.push(`<span class="badge badge-neutral">${courseIsYjsy(course) ? "待采集" : "暂无资料"}</span>`);
+        }
         return `<div class="course-row" role="link" tabindex="0" data-open-course="${esc(course.id)}">
           <span class="course-row-main">
             <span class="course-row-dot" style="--course-color:${esc(course.color || "#1D4ED8")}"></span>
@@ -2945,11 +2968,12 @@
                 : !asrCount
                   ? '<span class="badge badge-amber">仅 PPT</span>'
                   : '<span class="badge badge-emerald">已就绪</span>';
+        const lessonIndexLabel = Number(pick(lesson, "indexNum", "index_num")) || entry.index;
         return `<div class="lesson-row" role="link" tabindex="0" data-open-studio="${esc(course.id)}|${esc(lesson.id)}">
-          <span class="lesson-row-index"><b>第 ${entry.index} 讲</b><span>${esc(fmtDate(entry.date))}</span></span>
+          <span class="lesson-row-index"><b>第 ${lessonIndexLabel} 讲</b><span>${esc(fmtDate(entry.date))}</span></span>
           <span class="lesson-row-main">
             <b>${esc(meaningfulLessonTitle(lesson) || "课堂记录")}</b>
-            <small>${esc(sessionMeta(entry) || "打开 PPT × ASR 原话工作台")}</small>
+            <small>${esc(sessionMeta(entry) || "打开课件与转写工作台")}</small>
           </span>
           <span class="lesson-row-badges">
             <span class="badge badge-neutral mono">${slideCount} 页</span>
@@ -2978,7 +3002,7 @@
             ${
               canCollectZhiyun
                 ? `<button type="button" class="btn btn-ghost btn-xs" data-zy-collect="${esc(course.id)}">${ICONS.refresh} 检查采集</button>`
-                : `<button type="button" class="btn btn-ghost btn-xs" data-open-upload data-course="${esc(course.id)}" data-upload-new-title="第 ${entry.index} 讲" data-upload-new-date="${esc(entry.date)}">${ICONS.upload} 上传课件</button>`
+                : `<button type="button" class="btn btn-ghost btn-xs" data-open-upload data-course="${esc(course.id)}" data-upload-new-index="${entry.index}" data-upload-new-title="第 ${entry.index} 讲" data-upload-new-date="${esc(entry.date)}">${ICONS.upload} 上传课件</button>`
             }
           </span>
         </div>`)
@@ -2996,10 +3020,15 @@
           }
           ${
             pendingEntries.length
-              ? `<div class="lesson-group">
-                  <div class="lesson-group-head"><span>课表排课 · 尚未入库</span><small>${pendingEntries.length} 讲按课表周次列出；可点击右侧上传本地课件或检查智云采集</small></div>
-                  <div class="lesson-list">${pendingRows}</div>
-                </div>`
+              ? collectedEntries.length
+                ? `<details class="lesson-group lesson-group-collapsible">
+                    <summary class="lesson-group-head"><span>课表排课 · 尚未入库（${pendingEntries.length} 讲）</span><small>展开查看剩余排课占位并按周次上传</small></summary>
+                    <div class="lesson-list" style="margin-top:8px">${pendingRows}</div>
+                  </details>`
+                : `<div class="lesson-group">
+                    <div class="lesson-group-head"><span>课表排课 · 尚未入库</span><small>${pendingEntries.length} 讲按课表周次列出；可点击右侧上传本地课件或检查智云采集</small></div>
+                    <div class="lesson-list">${pendingRows}</div>
+                  </div>`
               : ""
           }
         </div>`
@@ -3033,9 +3062,10 @@
             ${materials
               .map((m) => {
                 const status = String(pick(m, "parseStatus", "parse_status") || "unavailable");
+                const isPptxFile = /\.pptx$/i.test(String(m.name || ""));
                 const statusBadge =
                   status === "ready"
-                    ? '<span class="badge badge-emerald">已解析</span>'
+                    ? `<span class="badge badge-emerald">${isPptxFile ? "已提取文字" : "已解析"}</span>`
                     : status === "pending"
                       ? '<span class="badge badge-amber">待解析</span>'
                       : status === "failed"
@@ -3115,8 +3145,6 @@
 
       ${canCollectZhiyun ? renderZhiyunPanel(course) : ""}
 
-      ${materialsCard}
-
       <div class="course-section-heading course-section-heading-with-filter">
         <div class="course-section-heading-main">
           <h2>讲次列表</h2>
@@ -3127,7 +3155,9 @@
         </div>
       </div>
 
-      ${tabBody}`;
+      ${tabBody}
+
+      ${materialsCard}`;
   };
 
   const courseScheduleDraft = (course) =>
@@ -3146,6 +3176,7 @@
     if (!course) return;
     state.courseEdit = {
       courseId,
+      originalLocation: course.location || "",
       draft: {
         name: course.name || "",
         code: course.code || "",
@@ -3228,7 +3259,7 @@
           <label class="tlt-field"><span class="tlt-label">教师</span><input id="ce-teacher" class="input" value="${esc(draft.teacher)}" placeholder="任课教师" /></label>
           <label class="tlt-field"><span class="tlt-label">学期</span><input id="ce-semester" class="input" value="${esc(draft.semester)}" placeholder="例如 2026-2027 秋冬" /></label>
           <label class="tlt-field"><span class="tlt-label">校区</span><input id="ce-campus" class="input" value="${esc(draft.campus)}" placeholder="例如 工程师学院" /></label>
-          <label class="tlt-field"><span class="tlt-label">教室</span><input id="ce-location" class="input" value="${esc(draft.location)}" placeholder="例如 工教二 101" /></label>
+          <label class="tlt-field"><span class="tlt-label">教室（同步更新匹配排课）</span><input id="ce-location" class="input" value="${esc(draft.location)}" placeholder="例如 工教二 101" /></label>
           <label class="tlt-field"><span class="tlt-label">学分</span><input id="ce-credits" class="input mono" inputmode="decimal" value="${esc(draft.credits)}" placeholder="例如 2" /></label>
         </div>
         <label class="tlt-field course-editor-desc">
@@ -3309,9 +3340,14 @@
       }
     }
     const periods = timetablePeriods();
+    const prevLoc = String(edit.originalLocation || "").trim();
+    const nextLoc = draft.location.trim();
     const schedule = draft.schedule.map((slot) => {
       const start = clamp(Number(slot.startPeriod) || 1, 1, 14);
       const end = clamp(Number(slot.endPeriod) || start, start, 14);
+      const rawRoom = String(slot.room || "").trim();
+      const syncedRoom =
+        nextLoc && nextLoc !== prevLoc && (!rawRoom || rawRoom === prevLoc) ? nextLoc : rawRoom;
       return {
         dayOfWeek: clamp(Number(slot.dayOfWeek) || 1, 1, 7),
         startPeriod: start,
@@ -3319,7 +3355,7 @@
         startTime: (periods[start - 1] || {}).start || "",
         endTime: (periods[end - 1] || {}).end || "",
         weeks: slot.weeks,
-        room: slot.room || ""
+        room: syncedRoom
       };
     });
     try {
@@ -3559,7 +3595,7 @@
       .map((s) => Number(pick(s, "page")))
       .filter((n) => Number.isInteger(n) && n > 0);
     const renderAsrPageSelect = (seg, currentPage = 0) => {
-      if (!slidePageNumbers.length) return "";
+      if (!state.editingAsrAlignment || !slidePageNumbers.length) return "";
       const explicitPage = seg.page !== null && seg.page !== undefined && seg.page !== "" ? Number(seg.page) : 0;
       const defaultLabel = currentPage > 0 ? `自动 P.${currentPage}` : "未挂页";
       return `<select class="asr-page-select" data-asr-bind-page="${seg._idx}" aria-label="绑定转写到 PPT 页码" title="将该句转写绑定到指定 PPT 页">
@@ -3803,11 +3839,16 @@
             <div class="studio-asr-only-head">
               <div>
                 <span class="badge badge-blue">整讲完整转写</span>
-                <span style="margin-left:8px">${indexedAsr.length} 段 · 支持一键批量挂页或逐句微调</span>
+                <span style="margin-left:8px">${indexedAsr.length} 段${state.editingAsrAlignment ? " · 可一键批量匹配或在每句右侧微调页码" : ""}</span>
               </div>
               <div class="toolbar-group">
-                <button type="button" class="btn btn-secondary btn-xs" data-asr-auto-bind="keyword">一键按内容匹配</button>
-                <button type="button" class="btn btn-ghost btn-xs" data-asr-auto-bind="distribute">按顺序均分挂页</button>
+                ${
+                  state.editingAsrAlignment
+                    ? `<button type="button" class="btn btn-secondary btn-xs" data-asr-auto-bind="keyword">按内容自动匹配</button>
+                       <button type="button" class="btn btn-ghost btn-xs" data-asr-auto-bind="distribute">按顺序均分</button>
+                       <button type="button" class="btn btn-primary btn-xs" data-toggle-asr-align>完成调整</button>`
+                    : `<button type="button" class="btn btn-ghost btn-xs" data-toggle-asr-align>调整对齐</button>`
+                }
                 <button type="button" class="btn btn-ghost btn-xs" data-toggle-full-asr>收起</button>
               </div>
             </div>
@@ -3829,10 +3870,24 @@
           </section>`
         : "";
 
+    const pptxMaterial = lessonMaterials.find((m) => /\.pptx$/i.test(String(m.name || "")));
+    const hasAnySlideImage = slides.some((s) => Boolean(pick(s, "imgUrl", "img_url")));
+    const pptxNotice =
+      pptxMaterial && slides.length > 0 && !hasAnySlideImage
+        ? `<div class="card studio-pptx-notice">
+            <div class="studio-pptx-notice-text">
+              ${ICONS.info}
+              <span>当前讲义来自 PPTX（<b>仅提取文字与备注</b>，不含原页图形/公式排版；如需保留完整图示，建议先导出为 PDF 上传）。</span>
+            </div>
+            <a class="btn btn-secondary btn-xs" href="/api/materials/${encodeURIComponent(pptxMaterial.id)}/download" download>${ICONS.download} 下载原 PPTX</a>
+          </div>`
+        : "";
+
     const body = slides.length
       ? `<div class="studio-dual-pane">
           ${rail}
           <div class="aligned-stream">
+            ${fullAsrPanel}
             ${visibleSlides.length ? slideCards : `<div class="card empty-state"><strong>没有匹配的 PPT 页面</strong><span>清空筛选条件后再看全部页面。</span></div>`}
             ${
               remainingSlides
@@ -3845,7 +3900,6 @@
                   </div>`
                 : ""
             }
-            ${fullAsrPanel}
           </div>
         </div>`
       : asrOnly;
@@ -3872,8 +3926,7 @@
         <div class="studio-toolbar-right">
           ${replayUrl ? `<a class="btn btn-secondary btn-sm" href="${esc(replayUrl)}" target="_blank" rel="noreferrer noopener">${ICONS.play} 智云回放</a>` : ""}
           <button type="button" class="btn btn-secondary btn-sm" data-zy-search>${ICONS.search} 检索本课</button>
-          <button type="button" class="btn btn-secondary btn-sm" data-export-lesson-md="${esc(lesson.id)}">${ICONS.download} Markdown</button>
-          <button type="button" class="btn btn-secondary btn-sm" data-zy-export-obsidian="${esc(course.id || state.activeCourseId)}">${ICONS.download} Obsidian</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-open-lesson-export="${esc(course.id || state.activeCourseId)}|${esc(lesson.id)}">${ICONS.download} 导出</button>
         </div>
       </div>
       <div class="studio-simple-meta">
@@ -3881,7 +3934,7 @@
         <span>${slides.length} 页 PPT</span>
         ${
           slides.length && asr.length
-            ? `<button type="button" class="btn btn-ghost btn-xs" data-toggle-full-asr>${ICONS.mic} ${state.showFullAsr ? "收起整讲转写" : `通读整讲转写 / 挂页（${asr.length} 段）`}</button>`
+            ? `<button type="button" class="btn btn-ghost btn-xs" data-toggle-full-asr>${ICONS.mic} ${state.showFullAsr ? "收起整讲转写" : `通读整讲转写（${asr.length} 段）`}</button>`
             : `<span>${asr.length} 段原始 ASR</span>`
         }
         ${taggedCount ? `<span>已标记 ${taggedCount} 页</span>` : ""}
@@ -3898,6 +3951,7 @@
             </div>`
           : ""
       }
+      ${pptxNotice}
       ${body}`;
   };
 
@@ -4044,7 +4098,103 @@
     const model = activeCopilotModel();
     const selectedCourses = state.copilot.courseIds;
     const allSelected = state.courses.length > 0 && selectedCourses.size === state.courses.length;
-    const mode = state.copilotSearch.mode === "search" ? "search" : "chat";
+    const mode = !model
+      ? state.copilotSearch.mode === "chat-explicit"
+        ? "chat"
+        : "search"
+      : state.copilotSearch.mode === "search"
+        ? "search"
+        : "chat";
+    const filterSummary = `${scopeLabel()} · ${
+      state.copilot.docTypes.size === DOC_TYPE_OPTIONS.length
+        ? "全部知识源"
+        : `${state.copilot.docTypes.size} 类知识源`
+    }`;
+
+    const searchBlock = `<form id="copilot-search-form" class="card copilot-composer">
+      ${ICONS.search}
+      <input type="text" id="copilot-search-input" class="input" placeholder="无需模型，毫秒级检索全库 PPT、老师原话、批注与作业…" value="${esc(state.copilotSearch.query)}" autocomplete="off" />
+      <button type="submit" class="btn btn-primary btn-sm" ${state.copilotSearch.loading ? "disabled" : ""}>${state.copilotSearch.loading ? "检索中…" : "检索"}</button>
+    </form>
+    ${
+      !model
+        ? `<details class="copilot-filter-details">
+            <summary>按课程与知识源筛选（${esc(filterSummary)}）</summary>
+            <div class="copilot-filter-grid">
+              <div>
+                <div class="copilot-filter-label">课程范围</div>
+                <div class="copilot-filter-chips">
+                  ${state.courses
+                    .map(
+                      (course) => `<label class="source-check-row" style="gap:6px;cursor:pointer">
+                        <input type="checkbox" data-copilot-course="${esc(course.id)}" ${selectedCourses.has(course.id) ? "checked" : ""} />
+                        <span>${esc(course.name)}</span>
+                      </label>`
+                    )
+                    .join("") || '<span class="timetable-empty-note">暂无课程</span>'}
+                </div>
+              </div>
+              <div>
+                <div class="copilot-filter-label">知识源</div>
+                <div class="copilot-filter-chips">
+                  ${DOC_TYPE_OPTIONS.map(
+                    (option) => `<label class="source-check-row" style="gap:6px;cursor:pointer">
+                      <input type="checkbox" data-copilot-doctype="${option.id}" ${state.copilot.docTypes.has(option.id) ? "checked" : ""} />
+                      <span>${option.label}</span>
+                    </label>`
+                  ).join("")}
+                </div>
+              </div>
+            </div>
+          </details>`
+        : ""
+    }
+    <div class="copilot-search-results">
+      ${
+        state.copilotSearch.loading
+          ? `<div class="card empty-state"><span class="spinner spinner-lg"></span><span>正在检索本机知识索引…</span></div>`
+          : state.copilotSearch.results.length
+            ? state.copilotSearch.results
+                .map((hit) => {
+                  const isPersonalNote =
+                    hit.docType === "slide" && String(hit.snippet || "").includes("个人批注");
+                  const badgeLabel = isPersonalNote ? "个人批注" : docTypeLabel(hit.docType);
+                  const badgeCls = isPersonalNote ? "badge-emerald" : "badge-neutral";
+                  const showTs =
+                    hit.timestampSec !== null &&
+                    hit.timestampSec !== undefined &&
+                    (hit.docType === "asr" || Number(hit.timestampSec) > 0);
+                  return `<button type="button" class="copilot-search-hit" data-fts-open-id="${esc(hit.id || "")}" data-fts-doc-type="${esc(hit.docType || "")}" data-fts-course="${esc(hit.courseId || "")}" data-fts-lesson="${esc(hit.lessonId || "")}" data-fts-page="${esc(hit.page ?? "")}" data-fts-ts="${esc(hit.timestampSec ?? "")}">
+                    <span class="copilot-search-hit-head">
+                      <strong>${esc(hit.courseName || "课程")}${hit.lessonTitle ? ` · ${esc(hit.lessonTitle)}` : ""}</strong>
+                      <span class="badge ${badgeCls}">${esc(badgeLabel)}${hit.page ? ` · P.${esc(String(hit.page))}` : ""}${showTs ? ` · ${esc(fmtDuration(hit.timestampSec))}` : ""}</span>
+                    </span>
+                    <span class="copilot-search-hit-snippet">${highlightQuery(hit.snippet || hit.body || "", state.copilotSearch.query)}</span>
+                  </button>`;
+                })
+                .join("")
+            : `<div class="card empty-state">
+                <span class="empty-icon">${ICONS.search}</span>
+                <strong>${state.copilotSearch.query ? "没有找到匹配内容" : "零模型全库全文检索"}</strong>
+                <span>${state.copilotSearch.query ? "换一个术语或放宽课程/知识源筛选试试。" : "输入任意知识点、术语、作业关键词或老师课堂原话，直达对应 PPT 页与时间戳；平时也可随时按 ⌘K 呼出。"}</span>
+              </div>`
+      }
+    </div>`;
+
+    if (!model && mode === "search") {
+      return `
+        <div class="page-header">
+          <div>
+            <h1 class="page-title">全库检索与 AI 助教</h1>
+            <p class="page-subtitle">未配置外部模型时默认使用本地零模型直搜，点击命中可展开原文并跳转页码与时间戳</p>
+          </div>
+          <div class="toolbar-group">
+            <button type="button" class="btn btn-secondary btn-sm" data-model-setup>${ICONS.sparkles} 配置模型启用 AI 问答</button>
+          </div>
+        </div>
+        <div class="copilot-simple-wrap">${searchBlock}</div>`;
+    }
+
     return `
       <div class="page-header">
         <div>
@@ -4114,42 +4264,7 @@
         <div class="copilot-main">
           ${
             mode === "search"
-              ? `<form id="copilot-search-form" class="card copilot-composer">
-                  ${ICONS.search}
-                  <input type="text" id="copilot-search-input" class="input" placeholder="无需模型，毫秒级检索全库 PPT、老师原话、批注与作业…" value="${esc(state.copilotSearch.query)}" autocomplete="off" />
-                  <button type="submit" class="btn btn-primary btn-sm" ${state.copilotSearch.loading ? "disabled" : ""}>${state.copilotSearch.loading ? "检索中…" : "检索"}</button>
-                </form>
-                <div class="copilot-search-results">
-                  ${
-                    state.copilotSearch.loading
-                      ? `<div class="card empty-state"><span class="spinner spinner-lg"></span><span>正在检索本机知识索引…</span></div>`
-                      : state.copilotSearch.results.length
-                        ? state.copilotSearch.results
-                            .map((hit) => {
-                              const isPersonalNote =
-                                hit.docType === "slide" && String(hit.snippet || "").includes("个人批注");
-                              const badgeLabel = isPersonalNote ? "个人批注" : docTypeLabel(hit.docType);
-                              const badgeCls = isPersonalNote ? "badge-emerald" : "badge-neutral";
-                              const showTs =
-                                hit.timestampSec !== null &&
-                                hit.timestampSec !== undefined &&
-                                (hit.docType === "asr" || Number(hit.timestampSec) > 0);
-                              return `<button type="button" class="copilot-search-hit" data-fts-open-id="${esc(hit.id || "")}" data-fts-doc-type="${esc(hit.docType || "")}" data-fts-course="${esc(hit.courseId || "")}" data-fts-lesson="${esc(hit.lessonId || "")}" data-fts-page="${esc(hit.page ?? "")}" data-fts-ts="${esc(hit.timestampSec ?? "")}">
-                                <span class="copilot-search-hit-head">
-                                  <strong>${esc(hit.courseName || "课程")}${hit.lessonTitle ? ` · ${esc(hit.lessonTitle)}` : ""}</strong>
-                                  <span class="badge ${badgeCls}">${esc(badgeLabel)}${hit.page ? ` · P.${esc(String(hit.page))}` : ""}${showTs ? ` · ${esc(fmtDuration(hit.timestampSec))}` : ""}</span>
-                                </span>
-                                <span class="copilot-search-hit-snippet">${highlightQuery(hit.snippet || hit.body || "", state.copilotSearch.query)}</span>
-                              </button>`;
-                            })
-                            .join("")
-                        : `<div class="card empty-state">
-                            <span class="empty-icon">${ICONS.search}</span>
-                            <strong>${state.copilotSearch.query ? "没有找到匹配内容" : "零模型全库全文检索"}</strong>
-                            <span>${state.copilotSearch.query ? "换一个术语或放宽左侧课程/知识源筛选试试。" : "输入任意知识点、术语、作业关键词或老师课堂原话，直达对应 PPT 页与时间戳。"}</span>
-                          </div>`
-                  }
-                </div>`
+              ? searchBlock
               : `<div class="prompt-cards-grid">
                   ${PROMPT_CARDS.map(
                     (prompt) => `
@@ -4765,6 +4880,8 @@
   /* ---------- Modals for create/edit tasks ---------- */
   const openAddCourse = () => {
     const periods = timetablePeriods();
+    const info = termInfo();
+    const defaultStart = info.monday ? isoOf(info.monday) : isoOf(new Date());
     openModal(`
       <div class="modal-card" style="max-width:580px">
         <div class="modal-header">
@@ -4821,6 +4938,14 @@
               </select>
             </div>
           </div>
+          ${
+            !info.official
+              ? `<div class="field-group">
+                  <label class="field-label" for="new-course-term-start">本学期第 1 周起点（选填，用于推算单双周与当前教学周）</label>
+                  <input id="new-course-term-start" class="input mono" type="date" value="${esc(defaultStart)}" data-initial-term-start="${esc(defaultStart)}" />
+                </div>`
+              : ""
+          }
         </div>
         <div class="modal-footer">
           <button type="button" class="btn btn-secondary" data-close-modal>取消</button>
@@ -4881,7 +5006,7 @@
         <div class="modal-header">
           <div>
             <h2 class="modal-title">添加作业</h2>
-            <p class="modal-subtitle">手动添加的作业与学在浙大、课堂口头提取的作业一起进入 DDL 雷达。</p>
+            <p class="modal-subtitle">记录作业与截止时刻，支持随时原地改期或勾选完成（学在浙大同步默认关闭）。</p>
           </div>
           <button type="button" class="icon-btn" data-close-modal aria-label="关闭">✕</button>
         </div>
@@ -4927,6 +5052,103 @@
     fillLessonSelect("new-hw-course", "new-hw-lesson", true).catch(() => {});
   };
 
+  const openEditHomework = async (assignmentId) => {
+    const hw = state.assignments.find((item) => item.id === assignmentId);
+    if (!hw) {
+      toast("未找到该作业记录", "warn");
+      return;
+    }
+    const courseId = pick(hw, "courseId", "course_id") || "";
+    const lessonId = pick(hw, "lessonId", "lesson_id") || "";
+    const course = courseById(courseId);
+    openModal(`
+      <div class="modal-card" style="max-width:620px">
+        <div class="modal-header">
+          <div>
+            <h2 class="modal-title">编辑作业与 DDL</h2>
+            <p class="modal-subtitle">老师改期或补充要求时可直接原地修改，无需删除重录。</p>
+          </div>
+          <button type="button" class="icon-btn" data-close-modal aria-label="关闭">✕</button>
+        </div>
+        <div class="modal-body">
+          <input type="hidden" id="edit-hw-id" value="${esc(hw.id)}" />
+          <input type="hidden" id="edit-hw-course" value="${esc(courseId)}" />
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+            <div class="field-group">
+              <label class="field-label">所属课程</label>
+              <input class="input" value="${esc((course && course.name) || pick(hw, "courseName", "course_name") || "")}" disabled />
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="edit-hw-lesson">关联课次（可选）</label>
+              <select id="edit-hw-lesson" class="select"><option value="">不关联具体课次</option></select>
+            </div>
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="edit-hw-title">作业标题 *</label>
+            <input id="edit-hw-title" class="input" value="${esc(hw.title || "")}" data-autofocus />
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="edit-hw-desc">要求原文</label>
+            <textarea id="edit-hw-desc" class="input" rows="4" placeholder="按老师原话记录要求与补充说明">${esc(pick(hw, "description") || "")}</textarea>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+            <div class="field-group">
+              <label class="field-label" for="edit-hw-due-date">截止日期</label>
+              <input id="edit-hw-due-date" class="input mono" type="date" value="${esc(String(pick(hw, "dueDate", "due_date") || "").slice(0, 10))}" />
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="edit-hw-due-time">截止时刻</label>
+              <input id="edit-hw-due-time" class="input mono" type="time" value="${esc(String(pick(hw, "dueTime", "due_time") || "").slice(0, 5))}" />
+            </div>
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="edit-hw-submit">提交方式</label>
+            <input id="edit-hw-submit" class="input" value="${esc(pick(hw, "submitMethod", "submit_method") || "")}" placeholder="如 学在浙大在线提交 PDF" />
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-close-modal>取消</button>
+          <button type="button" class="btn btn-primary" data-save-hw>保存修改</button>
+        </div>
+      </div>`);
+    if (courseId) {
+      await fillLessonSelect("edit-hw-course", "edit-hw-lesson", true).catch(() => {});
+      const lessonSelect = document.getElementById("edit-hw-lesson");
+      if (lessonSelect && lessonId) lessonSelect.value = lessonId;
+    }
+  };
+
+  const openLessonExportModal = (courseId, lessonId) => {
+    openModal(`
+      <div class="modal-card" style="max-width:480px">
+        <div class="modal-header">
+          <div>
+            <h2 class="modal-title">导出笔记</h2>
+            <p class="modal-subtitle">包含逐页 PPT 要点、个人考点批注与带时间戳的课堂原始转写，不含账号与密钥。</p>
+          </div>
+          <button type="button" class="icon-btn" data-close-modal aria-label="关闭">✕</button>
+        </div>
+        <div class="modal-body" style="display:flex;flex-direction:column;gap:10px">
+          <button type="button" class="card onboard-alt-card" data-export-lesson-md="${esc(lessonId)}">
+            <span class="onboard-alt-icon">${ICONS.download}</span>
+            <span class="onboard-alt-copy">
+              <b>预览 / 下载单讲 Markdown (.md)</b>
+              <small>直接预览排版、一键复制或下载标准 Markdown 文件</small>
+            </span>
+            <span class="onboard-alt-arrow">${ICONS.arrowRight}</span>
+          </button>
+          <button type="button" class="card onboard-alt-card" data-zy-export-obsidian="${esc(courseId)}">
+            <span class="onboard-alt-icon">${ICONS.folder}</span>
+            <span class="onboard-alt-copy">
+              <b>导出整门课程到 Obsidian 本地库</b>
+              <small>选择本机 Obsidian Vault 路径，生成带双链索引的课程文件夹</small>
+            </span>
+            <span class="onboard-alt-arrow">${ICONS.arrowRight}</span>
+          </button>
+        </div>
+      </div>`);
+  };
+
   const fillLessonSelect = async (courseSelectId, lessonSelectId, includeEmpty) => {
     const courseSelect = document.getElementById(courseSelectId);
     const lessonSelect = document.getElementById(lessonSelectId);
@@ -4956,10 +5178,11 @@
     await ensureCourse(cid).catch(() => {});
     const detail = state.details.get(cid);
     const existingLessons = asArray(detail && detail.lessons);
-    const forceNew = Boolean(presetOptions.newLessonTitle || presetOptions.newLessonDate);
+    const explicitLessonId = presetOptions.lessonId || "";
     state.upload = {
       courseId: cid,
-      lessonId: forceNew ? "__new__" : existingLessons.length ? existingLessons[existingLessons.length - 1].id : "__new__",
+      lessonId: explicitLessonId || "__new__",
+      newLessonIndex: Number(presetOptions.newLessonIndex) || null,
       newLessonTitle: presetOptions.newLessonTitle || `第 ${existingLessons.length + 1} 讲`,
       newLessonDate: presetOptions.newLessonDate || isoOf(new Date()),
       files: [],
@@ -5026,7 +5249,7 @@
           </div>
           <div id="upload-file-list" class="timetable-empty-note" style="margin-top:8px">尚未选择文件</div>
 
-          <div class="field-hint">归属课次后，课件/Markdown 会自动拆页进入逐页工作台，SRT/VTT 会保留时间戳写入本讲转写；原始文件保存在本机 data/ 目录并按哈希去重。</div>
+          <div class="field-hint">PDF 会提取文字并保留每页版面图示；PPTX 仅提取文字与备注（如需保留图示与公式版面，建议先导出为 PDF 上传）；SRT/VTT 保留时间戳写入本讲转写。文件仅保存在本机。</div>
         </div>
         <div class="modal-footer">
           <button type="button" class="btn btn-secondary" data-close-modal>取消</button>
@@ -5156,6 +5379,9 @@
         } else if (createNewLesson) {
           payload.lessonTitle = newLessonTitle;
           payload.lessonDate = newLessonDate;
+          if (Number.isInteger(state.upload.newLessonIndex) && state.upload.newLessonIndex > 0) {
+            payload.lessonIndex = state.upload.newLessonIndex;
+          }
         }
         const res = await api(`/api/courses/${encodeURIComponent(courseId)}/materials`, {
           method: "POST",
@@ -5580,7 +5806,12 @@
       state.lessonData = null;
       toast("演示数据已清除", "success");
       await refreshAll();
-      if (
+      if (!state.courses.length && !importedTimetable()) {
+        state.skipOnboardingManual = false;
+        state.activeCourseId = "";
+        state.activeLessonId = "";
+        renderAll({ resetScroll: true });
+      } else if (
         (state.view === "course-detail" || state.view === "lesson-studio") &&
         (!state.activeCourseId || !courseById(state.activeCourseId))
       ) {
@@ -6024,11 +6255,11 @@
             <button type="button" class="tlt-mode ${mode === "fast" ? "is-selected" : ""}" data-tt-import-mode="fast" aria-pressed="${mode === "fast"}">
               <span class="tlt-mode-head"><span class="tlt-radio"></span><b>快速模式</b><span class="badge badge-neutral">零模型</span></span>
               <span class="tlt-mode-desc">直接读取教务排课网格、官方教学周历与未排课通知，不调用任何模型。</span>
-              <span class="tlt-mode-foot">${ICONS.check}不解析 bz 备注中的顺延/单双周/调换教室，导入后可在确认页核对</span>
+              <span class="tlt-mode-foot">${ICONS.check}不解析教务备注中的顺延/单双周/调换教室，导入后可在确认页核对</span>
             </button>
             <button type="button" class="tlt-mode ${mode === "advanced" ? "is-selected" : ""}" data-tt-import-mode="advanced" aria-pressed="${mode === "advanced"}" ${advancedAvailable ? "" : "disabled"}>
               <span class="tlt-mode-head"><span class="tlt-radio"></span><b>高级模式</b><span class="badge ${advancedAvailable ? "badge-emerald" : "badge-neutral"}">${advancedAvailable ? "模型已就绪" : "需配置模型"}</span></span>
-              <span class="tlt-mode-desc">在结构化结果上，用配置模型对照官方周历校准教务 <code>bz</code> 备注：顺延、双周与教室变更。</span>
+              <span class="tlt-mode-desc">在结构化结果上，用配置模型对照官方周历校准教务备注中的顺延、双周与教室变更。</span>
               <span class="tlt-mode-foot">${ICONS.check}${advancedAvailable ? "已就绪" : "可先配置模型，或用快速模式导入"}</span>
             </button>
           </div>
@@ -6240,21 +6471,12 @@
         </div>
         <div class="tlt-meta-strip">
           <button type="button" class="tlt-chip tlt-chip-button" data-tt-bell>${ICONS.clock}${esc(engLabel)}</button>
-          ${
-            !info.official
-              ? `<button type="button" class="tlt-chip tlt-chip-button" data-calibrate-term-start>${ICONS.calendar}${info.calibrated ? "修改第 1 周起点" : "校准第 1 周起点"}</button>`
-              : ""
-          }
-          ${
-            state.assignments.length
-              ? `<button type="button" class="tlt-chip tlt-chip-button" data-scroll-ddl>${ICONS.target}待办 DDL ${state.assignments.filter((a) => !pick(a, "completed", "done")).length} 项</button>`
-              : ""
-          }
           ${courseChips}
         </div>
       </section>
 
       ${renderTimetableUpNext()}
+      ${renderTimetableUrgentDdl()}
 
       <section class="tlt-card card">
         <div class="tlt-weekbar">
@@ -6337,8 +6559,8 @@
       ? ""
       : `<div class="tlt-empty">
           <span class="tlt-empty-icon">${ICONS.calendar}</span>
-          <strong>${anyScheduled ? "本周没有固定课程" : "当前课程还没有设置上课时间"}</strong>
-          <span>${anyScheduled ? "本周为机动周，可切换上方教学周查看其他周次。" : "点击上方课程名 →「编辑课程」添加星期与节次，即可自动排入周课表。"}</span>
+          <strong>${anyScheduled ? "本周无排课" : "当前课程还没有设置上课时间"}</strong>
+          <span>${anyScheduled ? "本周无固定排课，可切换上方教学周查看其他周次。" : "点击上方课程名 →「编辑课程」添加星期与节次，即可自动排入周课表。"}</span>
         </div>`;
 
     return `<div class="tlt-scroll">
@@ -7001,7 +7223,7 @@
           <button type="button" class="tlt-mode ${selected === "fast" ? "is-selected" : ""}" data-tt-reimport-mode="fast" aria-pressed="${selected === "fast"}">
             <span class="tlt-mode-head"><span class="tlt-radio"></span><b>快速模式</b><span class="badge badge-neutral">零模型</span></span>
             <span class="tlt-mode-desc">只读取教务排课网格与官方周历，不调用任何模型。</span>
-            <span class="tlt-mode-foot">${ICONS.check}不解析 bz 备注中的顺延/单双周/调换教室，导入后可在确认页核对</span>
+            <span class="tlt-mode-foot">${ICONS.check}不解析教务备注中的顺延/单双周/调换教室，导入后可在确认页核对</span>
           </button>
           <button type="button" class="tlt-mode ${selected === "advanced" ? "is-selected" : ""}" data-tt-reimport-mode="advanced" aria-pressed="${selected === "advanced"}" ${available ? "" : "disabled"}>
             <span class="tlt-mode-head"><span class="tlt-radio"></span><b>高级模式</b><span class="badge ${available ? "badge-emerald" : "badge-neutral"}">${available ? "已配模型" : "需先配模型"}</span></span>
@@ -7562,6 +7784,27 @@
     return { bucket: "later", sortKey: `3_${dueDate}_${dueTime || "23:59"}`, label: `${dueDate.slice(5)}${dueTime ? ` ${dueTime}` : ""}`, badge: "badge-neutral" };
   };
 
+  const renderTimetableUrgentDdl = () => {
+    const now = new Date();
+    const pending = state.assignments
+      .map((a) => ({ a, meta: assignmentDueState(a, now) }))
+      .filter((item) => item.meta.bucket !== "done")
+      .sort((x, y) => x.meta.sortKey.localeCompare(y.meta.sortKey));
+    if (!pending.length) return "";
+    const top = pending[0];
+    const course = courseById(pick(top.a, "courseId", "course_id"));
+    const courseName = pick(top.a, "courseName", "course_name") || (course && course.name) || "";
+    return `<div class="tlt-upnext tlt-upnext-ddl">
+      <div class="tlt-upnext-main">
+        <span class="badge ${top.meta.badge} mono">${esc(top.meta.label)}</span>
+        <b>${esc(top.a.title || "未命名作业")}</b>
+        ${courseName ? `<span>${esc(courseName)}</span>` : ""}
+        ${pending.length > 1 ? `<span style="color:var(--ink-muted)">共 ${pending.length} 项待办</span>` : ""}
+      </div>
+      <button type="button" class="btn btn-secondary btn-xs" data-scroll-ddl>查看全部 DDL ${ICONS.arrowRight}</button>
+    </div>`;
+  };
+
   const renderTimetableDdlSection = () => {
     const now = new Date();
     const enriched = state.assignments
@@ -7626,7 +7869,10 @@
                           ${hasEvidence ? `<button type="button" class="btn btn-ghost btn-xs" data-open-evidence="assignment:${esc(a.id)}" style="height:22px;padding:0 6px;font-size:11.5px">${source === "manual" ? "查看要求" : "查看原文依据"}</button>` : ""}
                         </div>
                       </div>
-                      <button type="button" class="icon-btn hw-del-btn" data-delete-hw="${esc(a.id)}" title="删除">${ICONS.trash}</button>
+                      <span class="hw-row-actions">
+                        <button type="button" class="btn btn-ghost btn-xs" data-edit-hw="${esc(a.id)}" aria-label="编辑「${esc(a.title || "未命名作业")}」">编辑</button>
+                        <button type="button" class="icon-btn hw-del-btn" data-delete-hw="${esc(a.id)}" title="删除" aria-label="删除「${esc(a.title || "未命名作业")}」">${ICONS.trash}</button>
+                      </span>
                     </div>
                   </div>`;
                 })
@@ -7641,6 +7887,16 @@
     const workspace = document.getElementById("workspace");
     if (!workspace) return;
     const previousScroll = workspace.scrollTop;
+    const prevAudio = document.getElementById("studio-audio-player");
+    const keepAudioNode =
+      prevAudio && state.view === "lesson-studio" && !state.lessonLoading
+        ? {
+            node: prevAudio,
+            src: prevAudio.getAttribute("src") || "",
+            wasPlaying: !prevAudio.paused,
+            time: Number(prevAudio.currentTime) || 0
+          }
+        : null;
     let html = "";
     if (!state.booted && state.bootError) {
       html = `<div class="card empty-state">
@@ -7661,6 +7917,23 @@
     else html = renderTimetable();
 
     workspace.innerHTML = html;
+    if (keepAudioNode) {
+      const placeholder = document.getElementById("studio-audio-player");
+      if (placeholder && placeholder.getAttribute("src") === keepAudioNode.src) {
+        placeholder.replaceWith(keepAudioNode.node);
+        if (Math.abs((Number(keepAudioNode.node.currentTime) || 0) - keepAudioNode.time) > 0.25) {
+          try {
+            keepAudioNode.node.currentTime = keepAudioNode.time;
+          } catch (_) {
+            /* ignore */
+          }
+        }
+        if (keepAudioNode.wasPlaying && keepAudioNode.node.paused) {
+          const p = keepAudioNode.node.play();
+          if (p && typeof p.catch === "function") p.catch(() => {});
+        }
+      }
+    }
     if (options.resetScroll) workspace.scrollTop = 0;
     else if (options.keepScroll) workspace.scrollTop = previousScroll;
   };
@@ -7734,6 +8007,7 @@
     state.activeSlidePage = null;
     state.highlightAsrSec = null;
     state.showFullAsr = false;
+    state.editingAsrAlignment = false;
     state.expandedAsr = new Set();
     state.openSlideNotes = new Set();
     state.slideSearch = "";
@@ -8777,7 +9051,19 @@
             room: location
           });
         }
+        const termStartEl = document.getElementById("new-course-term-start");
+        const termStartVal = termStartEl ? String(termStartEl.value || "").trim() : "";
+        const initialTermStart = termStartEl ? String(termStartEl.dataset.initialTermStart || "").trim() : "";
         try {
+          if (termStartVal && termStartVal !== initialTermStart) {
+            const parsedStart = parseIsoDate(termStartVal);
+            if (parsedStart) {
+              const monOffset = (parsedStart.getDay() + 6) % 7;
+              const mon = new Date(parsedStart.getFullYear(), parsedStart.getMonth(), parsedStart.getDate() - monOffset);
+              await patchSettings({ localTermStart: isoOf(mon) }, { toast: false });
+              state.timetable.week = currentTimetableWeek();
+            }
+          }
           const data = await api("/api/courses", {
             method: "POST",
             body: {
@@ -8903,6 +9189,57 @@
         return;
       }
 
+      const editHwBtn = closest("[data-edit-hw]");
+      if (editHwBtn) {
+        closeEvidence();
+        await openEditHomework(editHwBtn.dataset.editHw);
+        return;
+      }
+
+      if (closest("[data-save-hw]")) {
+        const hwId = (document.getElementById("edit-hw-id") || {}).value || "";
+        const courseId = (document.getElementById("edit-hw-course") || {}).value || "";
+        const title = ((document.getElementById("edit-hw-title") || {}).value || "").trim();
+        if (!hwId || !title) {
+          toast("请填写作业标题", "warn");
+          return;
+        }
+        try {
+          await api(`/api/assignments/${encodeURIComponent(hwId)}`, {
+            method: "PATCH",
+            body: {
+              lessonId: (document.getElementById("edit-hw-lesson") || {}).value || "",
+              title,
+              description: ((document.getElementById("edit-hw-desc") || {}).value || "").trim(),
+              dueDate: ((document.getElementById("edit-hw-due-date") || {}).value || "").trim(),
+              dueTime: ((document.getElementById("edit-hw-due-time") || {}).value || "").trim(),
+              submitMethod: ((document.getElementById("edit-hw-submit") || {}).value || "").trim()
+            }
+          });
+          closeModal(false);
+          await refreshAssignments();
+          if (courseId && state.details.has(courseId)) await loadCourseDetail(courseId, { force: true });
+          toast("作业修改已保存", "success");
+          renderAll({ keepScroll: true });
+        } catch (err) {
+          toast(err.message, "error");
+        }
+        return;
+      }
+
+      if (closest("[data-toggle-asr-align]")) {
+        state.editingAsrAlignment = !state.editingAsrAlignment;
+        renderAll({ keepScroll: true });
+        return;
+      }
+
+      const lessonExportBtn = closest("[data-open-lesson-export]");
+      if (lessonExportBtn) {
+        const [courseId, lessonId] = String(lessonExportBtn.dataset.openLessonExport || "").split("|");
+        if (lessonId) openLessonExportModal(courseId || state.activeCourseId, lessonId);
+        return;
+      }
+
       if (closest("[data-create-hw]")) {
         const courseId = (document.getElementById("new-hw-course") || {}).value || "";
         const title = ((document.getElementById("new-hw-title") || {}).value || "").trim();
@@ -8964,7 +9301,7 @@
       /* Copilot dual mode & FTS direct hit */
       const copilotModeBtn = closest("[data-copilot-mode]");
       if (copilotModeBtn) {
-        state.copilotSearch.mode = copilotModeBtn.dataset.copilotMode === "search" ? "search" : "chat";
+        state.copilotSearch.mode = copilotModeBtn.dataset.copilotMode === "search" ? "search" : "chat-explicit";
         renderAll({ keepScroll: true });
         return;
       }
@@ -9050,6 +9387,7 @@
       const uploadBtn = closest("[data-open-upload]");
       if (uploadBtn) {
         await openUpload(uploadBtn.dataset.course || state.activeCourseId, {
+          newLessonIndex: uploadBtn.dataset.uploadNewIndex ? Number(uploadBtn.dataset.uploadNewIndex) : null,
           newLessonTitle: uploadBtn.dataset.uploadNewTitle || "",
           newLessonDate: uploadBtn.dataset.uploadNewDate || ""
         });

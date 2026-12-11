@@ -254,6 +254,17 @@ export function exportScheduleToIcs(
     events.push(lines);
   }
 
+  const scheduledExpandedCourses = new Set();
+  for (const course of courses) {
+    const slots = readJson(course.schedule_json, []);
+    if (!Array.isArray(slots) || !slots.length) continue;
+    const termStartRaw =
+      termStartDates[course.id] ?? termStartDates['*'] ?? termStartDates.all ?? termStartDates[course.semester] ?? '';
+    if (parseIsoDate(termStartRaw)) {
+      scheduledExpandedCourses.add(course.id);
+    }
+  }
+
   /* --- 1. 已同步的具体课次 --- */
   for (const lesson of lessons) {
     const course = courseById.get(lesson.course_id);
@@ -261,19 +272,12 @@ export function exportScheduleToIcs(
     const parsed = parseIsoDate(lesson.date);
     if (!parsed) continue;
 
-    const courseSlots = readJson(course.schedule_json, []);
-    let startMinutes = parseTimeOfDay(lesson.start_time);
-    let endMinutes = parseTimeOfDay(lesson.end_time);
-    let matchedScheduleSlot = null;
-    if (startMinutes === null && Array.isArray(courseSlots) && courseSlots.length) {
-      const isoDay = parsed.date.getUTCDay() === 0 ? 7 : parsed.date.getUTCDay();
-      matchedScheduleSlot = courseSlots.find(
-        (slot) => Number(slot?.dayOfWeek) === isoDay && parseTimeOfDay(slot?.startTime) !== null
-      );
-      if (matchedScheduleSlot) {
-        startMinutes = parseTimeOfDay(matchedScheduleSlot.startTime);
-        endMinutes = parseTimeOfDay(matchedScheduleSlot.endTime);
-      }
+    const startMinutes = parseTimeOfDay(lesson.start_time);
+    const endMinutes = parseTimeOfDay(lesson.end_time);
+    // 若课程本身已按周课表展开固定排课，则无上课时刻的本地复习/上传讲次不再生成额外日历事件，
+    // 避免双周课的空周或复习日产生网页课表里不存在的上课提醒。
+    if (startMinutes === null && scheduledExpandedCourses.has(lesson.course_id)) {
+      continue;
     }
     const summary = `${course.name} · ${lesson.title || `第 ${lesson.index_num} 讲`}`;
     const descriptionParts = [
@@ -286,7 +290,7 @@ export function exportScheduleToIcs(
     ].filter(Boolean);
 
     if (startMinutes === null) {
-      // 只有日期没有时间且当天无匹配排课时段：导出为全天事件，避免伪造上课时刻。
+      // 无固定课表展开且只有日期没有时间：导出为全天事件，避免伪造上课时刻。
       const nextDay = addDaysUtc(parsed.date, 1);
       pushEvent(
         `lesson:${lesson.id}`,
@@ -315,7 +319,7 @@ export function exportScheduleToIcs(
         start: localStamp(lesson.date, startMinutes),
         end: localStamp(lesson.date, endResolved),
         summary,
-        location: lesson.location || matchedScheduleSlot?.room || course.location || '',
+        location: lesson.location || course.location || '',
         description: descriptionParts.join('\n'),
         categories: '课程'
       })

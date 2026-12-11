@@ -1688,7 +1688,7 @@ export function createAppApi({
     sendJson(res, 200, { ok: true });
   });
 
-  function slidesFromLocalParts(fileName, parts, { sha256 = '' } = {}) {
+  function slidesFromLocalParts(fileName, parts, { sha256 = '', materialId = '' } = {}) {
     const ext = path.extname(String(fileName || '')).toLowerCase();
     const baseName = path.basename(String(fileName || ''), ext) || '本地资料';
     const rawParts = Array.isArray(parts) ? parts : [];
@@ -1734,7 +1734,8 @@ export function createAppApi({
           endSec: 0,
           tags: [],
           pptBullets: sec.bullets.slice(0, 40),
-          asrExcerpt: ''
+          asrExcerpt: '',
+          ...(materialId ? { materialId } : {})
         }));
       }
     }
@@ -1772,13 +1773,14 @@ export function createAppApi({
           endSec: 0,
           tags: [],
           pptBullets: bullets,
-          asrExcerpt: ''
+          asrExcerpt: '',
+          ...(materialId ? { materialId } : {})
         };
       })
       .filter(Boolean);
   }
 
-  function hydrateLessonFromUpload(lessonId, fileName, extraction, { sha256 = '' } = {}) {
+  function hydrateLessonFromUpload(lessonId, fileName, extraction, { sha256 = '', materialId = '' } = {}) {
     if (!lessonId) return null;
     const lesson = db.prepare('SELECT * FROM lessons WHERE id = ?').get(lessonId);
     if (!lesson) return null;
@@ -1802,13 +1804,13 @@ export function createAppApi({
         const key = `${Math.round(startSec)}|${body}`;
         if (seen.has(key)) continue;
         seen.add(key);
-        asr.push({ startSec, endSec, text: body, source: 'local' });
+        asr.push({ startSec, endSec, text: body, source: 'local', ...(materialId ? { materialId } : {}) });
         changed = true;
       }
       asr.sort((a, b) => (Number(a.startSec) || 0) - (Number(b.startSec) || 0));
       if (asr.length) asrStatus = 'ready';
     } else if (parts.length) {
-      const nextSlides = slidesFromLocalParts(fileName, parts, { sha256 });
+      const nextSlides = slidesFromLocalParts(fileName, parts, { sha256, materialId });
       if (nextSlides.length) {
         const basePage = slides.reduce((max, item) => Math.max(max, Number(item?.page) || 0), 0);
         for (let i = 0; i < nextSlides.length; i += 1) {
@@ -1860,12 +1862,21 @@ export function createAppApi({
         .get(lessonId, course.id);
       if (!lesson) throw httpError('课次不存在或不属于该课程', 404);
     } else if (text(body.lessonTitle ?? body.lesson_title)) {
+      const lessonTitleText = text(body.lessonTitle ?? body.lesson_title);
       const maxIndex =
         Number(
           db
             .prepare('SELECT MAX(index_num) AS max_index FROM lessons WHERE course_id = ?')
             .get(course.id)?.max_index
         ) || 0;
+      const requestedIndex = Number(body.lessonIndex ?? body.indexNum ?? body.index_num);
+      const titleIndexMatch = lessonTitleText.match(/^第\s*(\d+)\s*讲/);
+      const resolvedIndex =
+        Number.isInteger(requestedIndex) && requestedIndex > 0
+          ? requestedIndex
+          : titleIndexMatch && Number(titleIndexMatch[1]) > 0
+            ? Number(titleIndexMatch[1])
+            : maxIndex + 1;
       const newLessonId = `lesson_${randomUUID().slice(0, 12)}`;
       db.prepare(
         `INSERT INTO lessons(
@@ -1877,8 +1888,8 @@ export function createAppApi({
       ).run(
         newLessonId,
         course.id,
-        maxIndex + 1,
-        text(body.lessonTitle ?? body.lesson_title),
+        resolvedIndex,
+        lessonTitleText,
         text(body.lessonDate ?? body.lesson_date),
         '',
         nowIso()
@@ -1943,7 +1954,7 @@ export function createAppApi({
 
     let hydratedLesson = null;
     if (lessonId && body.importToLesson !== false) {
-      hydratedLesson = hydrateLessonFromUpload(lessonId, name, extraction, { sha256 });
+      hydratedLesson = hydrateLessonFromUpload(lessonId, name, extraction, { sha256, materialId });
     }
 
     knowledgeIndex.rebuild();
@@ -2152,6 +2163,38 @@ export function createAppApi({
     const material = db.prepare('SELECT * FROM materials WHERE id = ?').get(id);
     if (!material) throw httpError('材料不存在', 404);
     db.prepare('DELETE FROM materials WHERE id = ?').run(id);
+
+    // 同步撤销由该附件导入到讲次中的课件页与字幕段，确保工作台与全文检索即时一致
+    const linkedLessonId = text(material.lesson_id);
+    if (linkedLessonId) {
+      const lesson = db.prepare('SELECT * FROM lessons WHERE id = ?').get(linkedLessonId);
+      if (lesson) {
+        const slides = parseJson(lesson.slides_json, []);
+        const asr = parseJson(lesson.asr_json, []);
+        const nextSlides = Array.isArray(slides)
+          ? slides
+              .filter((s) => String(s?.materialId || '') !== id)
+              .map((s, idx) => ({ ...s, page: idx + 1 }))
+          : [];
+        const nextAsr = Array.isArray(asr)
+          ? asr.filter((seg) => String(seg?.materialId || '') !== id)
+          : [];
+        if (nextSlides.length !== (Array.isArray(slides) ? slides.length : 0) || nextAsr.length !== (Array.isArray(asr) ? asr.length : 0)) {
+          const nextPptStatus = nextSlides.length ? 'ready' : 'none';
+          const nextAsrStatus = nextAsr.length ? 'ready' : 'none';
+          db.prepare(
+            'UPDATE lessons SET slides_json = ?, asr_json = ?, ppt_status = ?, asr_status = ?, updated_at = ? WHERE id = ?'
+          ).run(
+            JSON.stringify(nextSlides),
+            JSON.stringify(nextAsr),
+            nextPptStatus,
+            nextAsrStatus,
+            nowIso(),
+            linkedLessonId
+          );
+        }
+      }
+    }
 
     // 仅当没有其他材料引用同一份内容哈希且位于 data/files/ 内时才清理磁盘文件
     const sha256 = text(material.sha256);

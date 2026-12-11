@@ -391,7 +391,7 @@ export function createKnowledgeIndex(db) {
       snippet: snippetOf(doc.body)
     };
     return {
-      terms: buildIndexTerms(`${doc.title}\n${doc.body}`),
+      terms: buildIndexTerms(doc.docType === 'asr' ? doc.body : `${doc.title}\n${doc.body}`),
       body: doc.body,
       meta,
       metaJson: JSON.stringify(meta),
@@ -530,6 +530,8 @@ export function createKnowledgeIndex(db) {
     const assignments = db.prepare('SELECT * FROM assignments ORDER BY course_id, due_date').all();
     for (const assignment of assignments) {
       const courseName = courseNameById.get(assignment.course_id) || '';
+      const refText = String(assignment.source_ref || '').trim();
+      const readableRef = refText && (/[:：]|P\.\d+|[\u4e00-\u9fff]/.test(refText)) ? refText : '';
       const lines = [
         `作业：${assignment.title}`,
         `所属课程：${courseName}`,
@@ -539,7 +541,7 @@ export function createKnowledgeIndex(db) {
         assignment.submit_method ? `提交方式：${assignment.submit_method}` : '',
         assignment.description ? `作业说明：${assignment.description}` : '',
         assignment.evidence ? `原文依据：${assignment.evidence}` : '',
-        assignment.source_ref ? `来源引用：${assignment.source_ref}` : ''
+        readableRef ? `来源引用：${readableRef}` : ''
       ].filter(Boolean);
       const refSec = parseRefSeconds(assignment.source_ref || assignment.evidence);
       pushDoc(docs, {
@@ -623,7 +625,7 @@ export function createKnowledgeIndex(db) {
           snippet: snippetOf(doc.body)
         };
         insert.run(
-          buildIndexTerms(`${doc.title}\n${doc.body}`),
+          buildIndexTerms(doc.docType === 'asr' ? doc.body : `${doc.title}\n${doc.body}`),
           doc.body,
           JSON.stringify(meta),
           doc.courseId,
