@@ -1255,7 +1255,7 @@ export function createAppApi({
     const rulesObj = parseJson(course.rules_json, {}) || {};
     const courseRemark = text(rulesObj.notes || rulesObj.assessment || '');
     const lessonById = new Map(lessons.map((l) => [l.id, l]));
-    const evidenceLines = clues.slice(0, 16).map((clue, idx) => {
+    const evidenceLines = clues.slice(0, 22).map((clue, idx) => {
       const lesson = lessonById.get(clue.lessonId);
       const asr = lesson ? parseJson(lesson.asr_json, []) : [];
       let contextQuote = clue.quote;
@@ -1263,7 +1263,7 @@ export function createAppApi({
         const hitIdx = asr.findIndex((seg) => Math.abs((Number(seg.startSec) || 0) - clue.startSec) <= 2);
         if (hitIdx >= 0) {
           contextQuote = asr
-            .slice(Math.max(0, hitIdx - 2), Math.min(asr.length, hitIdx + 4))
+            .slice(Math.max(0, hitIdx - 4), Math.min(asr.length, hitIdx + 6))
             .map((seg) => text(seg.text))
             .filter(Boolean)
             .join(' ');
@@ -1272,7 +1272,7 @@ export function createAppApi({
       const sec = Math.max(0, Math.round(Number(clue.startSec) || 0));
       const mm = String(Math.floor(sec / 60)).padStart(2, '0');
       const ss = String(sec % 60).padStart(2, '0');
-      return `${idx + 1}. [lessonId=${clue.lessonId} 第${clue.lessonIndex || 1}讲 ${clue.lessonDate || ''} P.${clue.page || '?'} ${mm}:${ss}] (${clue.kind}) ${contextQuote.slice(0, 320)}`;
+      return `${idx + 1}. [lessonId=${clue.lessonId} 第${clue.lessonIndex || 1}讲 ${clue.lessonDate || ''} P.${clue.page || '?'} ${mm}:${ss}] ${contextQuote.slice(0, 520)}`;
     });
 
     if (!evidenceLines.length && !courseRemark) {
@@ -1291,11 +1291,16 @@ export function createAppApi({
     const prompt = [
       `课程：${course.name}（教师：${course.teacher || '未知'}，学期：${course.semester || '未知'}）`,
       courseRemark ? `教务备注/课程规则：${courseRemark}` : '',
-      '以下是从本课智云/本地课堂原始语音转写（ASR）中筛出的疑似作业、汇报与考核原话片段：',
+      '以下是从本课多讲智云/本地语音转写（ASR）中初筛出的带上下文原话片段（含语音识别谐音错字，且混杂了老师举例子、闲聊或案例背景）：',
       evidenceLines.join('\n') || '（无课堂原话片段）',
       '',
-      '请严格依据以上原文，过滤掉非本课作业的行业案例或闲聊，只提取真实有效的【课程作业/报告/汇报任务】与【考核方式说明】，输出纯 JSON 对象（不要 markdown 代码块）：',
-      '{"extractedAssignments":[{"title":"简洁作业标题","description":"保留老师原文要求与字数/比例/格式限制","dueDate":"YYYY-MM-DD或空字符串","dueTime":"HH:MM或空字符串","dueText":"原文截止时间表述","submitMethod":"提交方式或空字符串","lessonId":"对应lessonId或空字符串","sourceRef":"如 第3讲 P.1 · 07:13","evidence":"支撑原话摘录"}],"assessmentSummary":"1-3句课程考核方式与评分占比总结（无证据则留空）"}'
+      '提取要求（宁缺毋滥）：',
+      '1. 严格剔除一切非本课真实布置的噪音：例如“假如说我举个例子…”、闲聊吐槽、讲别的班或企业案例、历史事件时间等，绝不把举例当作业；',
+      '2. 跨讲次合并同一项作业：如果第 1、2、3 讲反复提到同一项大作业/报告，合并为 1 条完整清晰的记录，不要拆成多条重复项；',
+      '3. 在 title、description 和 assessmentSummary 中修正明显的 ASR 同音错字（如“文字转30% 汇报赚20%”写规范为“文字报告占 30%，课堂汇报占 20%”），但在 evidence 字段保留最关键的一句原始转写供核验；',
+      '4. 严禁编造日期、比例或提交渠道；未明确说明的字段留空字符串；',
+      '5. 只输出单个合法 JSON 对象（不要 markdown 代码块或额外解释）：',
+      '{"extractedAssignments":[{"title":"简洁规范的作业名称","description":"合并后的完整要求（占比、字数、格式、分组等）","dueDate":"YYYY-MM-DD或空字符串","dueTime":"HH:MM或空字符串","dueText":"原文截止时间表述","submitMethod":"提交方式或空字符串","lessonId":"最主要出处对应的lessonId","sourceRef":"如 第3讲 P.1 · 07:13","evidence":"支撑原话摘录"}],"assessmentSummary":"1-3句干净规范的课程考核方式与成绩占比总结（无明确证据则留空）"}'
     ]
       .filter(Boolean)
       .join('\n');
@@ -1305,7 +1310,7 @@ export function createAppApi({
         {
           role: 'system',
           content:
-            '你是严谨的大学课程作业与考核提取助手。严禁编造日期、比例或不存在的作业；只从给定原话中提取真实作业与考核规则，输出单个合法 JSON 对象。'
+            '你是高精度的大学课程作业与考核结构化提取引擎。宁缺毋滥：彻底过滤举例与闲聊，跨讲合并重复提及的同一作业，输出干净规范的单个 JSON 对象。'
         },
         { role: 'user', content: prompt }
       ],

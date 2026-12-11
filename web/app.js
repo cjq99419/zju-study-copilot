@@ -3261,18 +3261,9 @@
         </section>`
       : "";
 
-    const detectedCluesAll = asArray(detail && detail.detectedClues).filter(
-      (clue) => clue && !clue.alreadySaved && !state.dismissedClueIds.has(clue.id)
-    );
-    const clueFilter = state.courseClueFilter || "all";
-    const visibleClues = detectedCluesAll.filter((clue) => {
-      if (clueFilter === "hw") return clue.kind === "作业" || clue.kind === "展示";
-      if (clueFilter === "exam") return clue.kind === "考试" || clue.kind === "课程安排";
-      return true;
-    });
-    const hwClueCount = detectedCluesAll.filter((c) => c.kind === "作业" || c.kind === "展示").length;
-    const examClueCount = detectedCluesAll.filter((c) => c.kind === "考试" || c.kind === "课程安排").length;
     const pendingHwCount = courseAssignments.filter((a) => !a.completed).length;
+    const hasAsrTranscript = lessons.some((l) => asArray(pick(l, "asr")).length > 0);
+    const hasAiModel = Boolean(activeCopilotModel());
 
     const courseAssignmentsHtml = courseAssignments.length
       ? `<div class="course-hw-list">${courseAssignments
@@ -3294,7 +3285,7 @@
                   ${submitMethod ? `<span class="badge badge-neutral">${esc(submitMethod)}</span>` : ""}
                   ${srcRef ? `<span class="badge badge-blue mono">${esc(srcRef)}</span>` : ""}
                 </div>
-                ${hw.description ? `<p class="course-hw-desc">${esc(String(hw.description).slice(0, 160))}</p>` : ""}
+                ${hw.description ? `<p class="course-hw-desc">${esc(String(hw.description).slice(0, 180))}</p>` : ""}
               </div>
               <div class="course-hw-actions">
                 ${hwLessonId ? `<button type="button" class="btn btn-ghost btn-xs" data-open-studio="${esc(course.id)}|${esc(hwLessonId)}">看讲次</button>` : ""}
@@ -3304,74 +3295,27 @@
             </div>`;
           })
           .join("")}</div>`
-      : `<div class="course-hw-empty">还没有已登记的作业 DDL。可点右上角「添加作业」，或直接把下方课堂原话识别到的作业线索一键转为 DDL。</div>`;
+      : `<div class="course-hw-empty">${
+          hasAiModel && hasAsrTranscript
+            ? "当前尚未登记作业。点击右上角「AI 解析本课作业」，自动跨讲合并口头作业、过滤课堂闲聊并附带时间溯源。"
+            : hasAsrTranscript
+              ? "口头布置的作业需要 AI 语义理解才能区分真实要求与课堂举例；配置模型后可一键解析本课作业与考核，也可手动添加或直接搜原话。"
+              : "还没有已登记的作业 DDL，点击右上角「添加作业」记录截止时间与提交方式。"
+        }</div>`;
 
-    const cluesListHtml = detectedCluesAll.length
-      ? `<div class="course-clues-wrap">
-          <div class="course-clues-head">
-            <div class="course-clues-title">
-              <span>${ICONS.mic} 课堂转写自动识别线索（零模型）</span>
-              <div class="pill-tabs pill-tabs-xs">
-                <button type="button" class="pill-tab ${clueFilter === "all" ? "is-active" : ""}" data-clue-filter="all">全部 ${detectedCluesAll.length}</button>
-                <button type="button" class="pill-tab ${clueFilter === "hw" ? "is-active" : ""}" data-clue-filter="hw">作业/汇报 ${hwClueCount}</button>
-                <button type="button" class="pill-tab ${clueFilter === "exam" ? "is-active" : ""}" data-clue-filter="exam">考核/安排 ${examClueCount}</button>
-              </div>
-            </div>
-          </div>
-          ${
-            visibleClues.length
-              ? `<div class="course-clues-list">${visibleClues
-                  .slice(0, 8)
-                  .map((clue) => {
-                    const kindCls =
-                      clue.kind === "作业"
-                        ? "badge-amber"
-                        : clue.kind === "考试"
-                          ? "badge-violet"
-                          : clue.kind === "展示"
-                            ? "badge-blue"
-                            : "badge-neutral";
-                    const locText = `${clue.lessonIndex ? `第 ${clue.lessonIndex} 讲` : "课次"}${clue.page ? ` P.${clue.page}` : ""} · ${fmtDuration(clue.startSec)}`;
-                    const ddlText = clue.suggestedDueDate || clue.deadlineText || "";
-                    return `<div class="clue-row">
-                      <div class="clue-row-top">
-                        <span class="badge ${kindCls}">${esc(clue.kind || "线索")}</span>
-                        <span class="clue-loc mono">${esc(locText)}</span>
-                        ${ddlText ? `<span class="badge badge-rose mono">提及时间：${esc(ddlText)}</span>` : ""}
-                        <span class="clue-row-actions">
-                          <button type="button" class="btn btn-ghost btn-xs" data-clue-jump="${esc(course.id)}|${esc(clue.lessonId)}|${esc(clue.page || "")}|${esc(clue.startSec || 0)}">定位原话</button>
-                          ${
-                            clue.kind === "考试"
-                              ? `<button type="button" class="btn btn-secondary btn-xs" data-clue-to-rule="${esc(course.id)}|${esc(clue.id)}">＋ 记入考核</button>`
-                              : `<button type="button" class="btn btn-secondary btn-xs" data-clue-to-hw="${esc(course.id)}|${esc(clue.id)}">＋ 转为 DDL</button>`
-                          }
-                          <button type="button" class="icon-btn" data-clue-dismiss="${esc(clue.id)}" title="忽略这条线索" aria-label="忽略">✕</button>
-                        </span>
-                      </div>
-                      <div class="clue-quote">${esc(clue.quote)}</div>
-                    </div>`;
-                  })
-                  .join("")}</div>`
-              : `<div class="course-hw-empty">当前分类下暂无未处理线索。</div>`
-          }
-        </div>`
-      : lessons.some((l) => asArray(pick(l, "asr")).length > 0)
-        ? `<div class="course-hw-empty" style="margin-top:8px">当前已采转写中未发现明显的口头作业/考核线索；如有配置模型，也可点右上角「AI 精提作业与考核」深度梳理。</div>`
-        : "";
-
-    const assignmentsSection = `<section class="card course-hw-section" aria-label="本课作业与课堂识别">
+    const assignmentsSection = `<section class="card course-hw-section" aria-label="本课作业与 DDL">
       <div class="course-hw-section-head">
         <div>
-          <h2>作业与课堂识别</h2>
-          <p>待办 ${pendingHwCount} 项${detectedCluesAll.length ? ` · 从课堂原话自动识别 ${detectedCluesAll.length} 条线索` : " · 智云或本地字幕入库后会自动识别老师口头作业与考核要求"}</p>
+          <h2>作业与考核</h2>
+          <p>待办 ${pendingHwCount} 项 · 已登记的作业会自动同步到主课表临期条与 .ics 日历</p>
         </div>
         <div class="toolbar-group">
+          ${hasAsrTranscript ? `<button type="button" class="btn btn-ghost btn-xs" data-course-search-hw="${esc(course.id)}">${ICONS.search} 搜本课“作业”</button>` : ""}
           <button type="button" class="btn btn-secondary btn-xs" data-add-hw="${esc(course.id)}">＋ 添加作业</button>
-          <button type="button" class="btn btn-primary btn-xs" data-ai-scan-course="${esc(course.id)}">${ICONS.sparkles} AI 精提作业与考核</button>
+          <button type="button" class="btn btn-primary btn-xs" data-ai-scan-course="${esc(course.id)}">${ICONS.sparkles} ${hasAiModel ? "AI 解析本课作业" : "配置 AI 解析作业"}</button>
         </div>
       </div>
       ${courseAssignmentsHtml}
-      ${cluesListHtml}
     </section>`;
 
     return `
@@ -4184,32 +4128,6 @@
         ${taggedCount ? `<span>已标记 ${taggedCount} 页</span>` : ""}
         ${!replayUrl && studioAudioSrc ? `<span>支持页内时间点播放</span>` : ""}
       </div>
-      ${(() => {
-        const lessonClues = asArray(state.lessonData && state.lessonData.detectedClues).filter(
-          (c) => c && !c.alreadySaved && !state.dismissedClueIds.has(c.id)
-        );
-        if (!lessonClues.length) return "";
-        return `<details class="card studio-clues-bar">
-          <summary>${ICONS.alert}<span>本讲转写识别到 <b>${lessonClues.length}</b> 条作业 / 考核线索（点击展开核对或一键转为 DDL）</span></summary>
-          <div class="course-clues-list" style="margin-top:10px">${lessonClues
-            .slice(0, 6)
-            .map(
-              (clue) => `<div class="clue-row">
-                <div class="clue-row-top">
-                  <span class="badge ${clue.kind === "作业" ? "badge-amber" : clue.kind === "考试" ? "badge-violet" : "badge-blue"}">${esc(clue.kind || "线索")}</span>
-                  <span class="clue-loc mono">${clue.page ? `P.${clue.page} · ` : ""}${fmtDuration(clue.startSec)}</span>
-                  ${clue.suggestedDueDate || clue.deadlineText ? `<span class="badge badge-rose mono">${esc(clue.suggestedDueDate || clue.deadlineText)}</span>` : ""}
-                  <span class="clue-row-actions">
-                    <button type="button" class="btn btn-ghost btn-xs" data-clue-jump="${esc(course.id || state.activeCourseId)}|${esc(lesson.id)}|${esc(clue.page || "")}|${esc(clue.startSec || 0)}">定位</button>
-                    <button type="button" class="btn btn-secondary btn-xs" data-clue-to-hw="${esc(course.id || state.activeCourseId)}|${esc(clue.id)}">＋ 转为 DDL</button>
-                  </span>
-                </div>
-                <div class="clue-quote">${esc(clue.quote)}</div>
-              </div>`
-            )
-            .join("")}</div>
-        </details>`;
-      })()}
       ${
         studioAudioSrc
           ? `<div class="card studio-audio-bar">
@@ -9807,6 +9725,18 @@
       if (quickSearchBtn) {
         const kw = quickSearchBtn.dataset.copilotQuickSearch || "";
         await runCopilotOfflineSearch(kw);
+        return;
+      }
+
+      const courseSearchHwBtn = closest("[data-course-search-hw]");
+      if (courseSearchHwBtn) {
+        const cid = courseSearchHwBtn.dataset.courseSearchHw || "";
+        if (cid) {
+          state.copilot.courseIds = new Set([cid]);
+          state.copilotSearch.mode = "search";
+          navigateTo("copilot");
+          await runCopilotOfflineSearch("作业");
+        }
         return;
       }
 
