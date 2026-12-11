@@ -361,9 +361,21 @@ export function createAppApi({
     } catch {
       visible = db.prepare('SELECT * FROM lessons WHERE course_id = ?').all(row.id);
     }
+    let slideCount = 0;
+    let readyLessonCount = 0;
+    for (const lesson of visible) {
+      const slides = parseJson(lesson.slides_json, []);
+      const asr = parseJson(lesson.asr_json, []);
+      const sLen = Array.isArray(slides) ? slides.length : 0;
+      const aLen = Array.isArray(asr) ? asr.length : 0;
+      slideCount += sLen;
+      if (sLen > 0 || aLen > 0) readyLessonCount += 1;
+    }
     return {
       ...course,
       lessonCount: visible.length,
+      readyLessonCount,
+      slideCount,
       pendingAssignmentCount: count(
         'SELECT COUNT(*) AS c FROM assignments WHERE course_id = ? AND completed = 0',
         row.id

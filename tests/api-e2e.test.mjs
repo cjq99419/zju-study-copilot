@@ -1858,4 +1858,119 @@ describe('ZJU Study Copilot HTTP + SSE API', () => {
     assert.equal(gradSearch.json.results.length, 1);
     assert.ok(gradSearch.json.results.every((r) => String(r.snippet || '').includes('渐进')));
   });
+
+  test('固定排课的智云课次与待发布占位不会在 .ics 中产生网格外的上课事件', async () => {
+    await ctx.request('/api/settings', { method: 'PUT', body: { localTermStart: '2026-09-14' } });
+    const cRes = await ctx.request('/api/courses', {
+      method: 'POST',
+      body: {
+        name: '项目管理实践',
+        schedule: [
+          {
+            dayOfWeek: 6,
+            startPeriod: 11,
+            endPeriod: 13,
+            startTime: '18:00',
+            endTime: '20:25',
+            weeks: [1, 2],
+            room: '工教 305'
+          }
+        ]
+      }
+    });
+    const cid = cRes.json.course.id;
+
+    // 模拟智云采到一条非排课日（周五）录播课次和一条非排课日（周日）的待发布占位，均带明确 start_time
+    ctx.api.db.prepare(
+      `INSERT INTO lessons (id, course_id, index_num, title, date, start_time, end_time, location, slides_json, asr_json, evidence_status, ppt_status, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      'zhiyun-extra-friday',
+      cid,
+      1,
+      '智云录播补课',
+      '2026-09-18',
+      '18:00',
+      '20:25',
+      '工教 305',
+      JSON.stringify([{ page: 1, title: 'P1', text: '进度基准' }]),
+      '[]',
+      'ready',
+      'ready',
+      '2026-09-18T10:00:00Z'
+    );
+    ctx.api.db.prepare(
+      `INSERT INTO lessons (id, course_id, index_num, title, date, start_time, end_time, location, slides_json, asr_json, evidence_status, ppt_status, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      'zhiyun-future-stub',
+      cid,
+      2,
+      '未来未发布课次',
+      '2026-09-27',
+      '08:00',
+      '09:35',
+      '工教 305',
+      '[]',
+      '[]',
+      'none',
+      'none',
+      '2026-09-20T10:00:00Z'
+    );
+
+    const icsRes = await ctx.request(`/api/export/ics?courseId=${encodeURIComponent(cid)}`);
+    assert.equal(icsRes.status, 200);
+    const totalEvents = (icsRes.text.match(/BEGIN:VEVENT/g) || []).length;
+    assert.equal(totalEvents, 2, `固定排课 2 周应严格只有 2 个 .ics 事件，实际 ${totalEvents}`);
+    assert.ok(icsRes.text.includes('DTSTART;TZID=Asia/Shanghai:20260919T180000'));
+    assert.ok(icsRes.text.includes('DTSTART;TZID=Asia/Shanghai:20260926T180000'));
+    assert.ok(!icsRes.text.includes('20260918'), '不应包含非排课日的智云录播日期');
+    assert.ok(!icsRes.text.includes('20260927'), '不应包含待发布占位日期');
+  });
+
+  test('课程列表 GET /api/courses 直接返回准确的 slideCount 与 readyLessonCount', async () => {
+    const cRes = await ctx.request('/api/courses', { method: 'POST', body: { name: '工程伦理' } });
+    const cid = cRes.json.course.id;
+
+    await ctx.request(`/api/courses/${encodeURIComponent(cid)}/materials`, {
+      method: 'POST',
+      body: {
+        lessonTitle: '第 1 讲 导论',
+        name: 'l1.md',
+        textContent: '# 第一页\n内容 A\n\n## 第二页\n内容 B'
+      }
+    });
+    await ctx.request(`/api/courses/${encodeURIComponent(cid)}/materials`, {
+      method: 'POST',
+      body: {
+        lessonTitle: '第 2 讲 案例',
+        name: 'l2.md',
+        textContent: '# 案例分析\n内容 C'
+      }
+    });
+    // 再插入一讲空占位（待发布）
+    ctx.api.db.prepare(
+      `INSERT INTO lessons (id, course_id, index_num, title, date, slides_json, asr_json, evidence_status, ppt_status, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      'ethics-pending-stub',
+      cid,
+      3,
+      '第 3 讲 待发布',
+      '2026-10-10',
+      '[]',
+      '[]',
+      'none',
+      'none',
+      '2026-10-01T10:00:00Z'
+    );
+
+    const listRes = await ctx.request('/api/courses');
+    assert.equal(listRes.status, 200);
+    const target = listRes.json.courses.find((c) => c.id === cid);
+    assert.ok(target);
+    assert.equal(target.lessonCount, 3);
+    assert.equal(target.readyLessonCount, 2);
+    assert.equal(target.slideCount, 3);
+  });
 });

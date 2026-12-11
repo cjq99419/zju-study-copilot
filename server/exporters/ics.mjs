@@ -274,9 +274,9 @@ export function exportScheduleToIcs(
 
     const startMinutes = parseTimeOfDay(lesson.start_time);
     const endMinutes = parseTimeOfDay(lesson.end_time);
-    // 若课程本身已按周课表展开固定排课，则无上课时刻的本地复习/上传讲次不再生成额外日历事件，
-    // 避免双周课的空周或复习日产生网页课表里不存在的上课提醒。
-    if (startMinutes === null && scheduledExpandedCourses.has(lesson.course_id)) {
+    // 课程已按周课表展开固定排课时，不再把智云录播讲次、待发布占位或本地复习讲次
+    // 额外导出为日历事件，保证 .ics 与网页周课表严格一致。
+    if (scheduledExpandedCourses.has(lesson.course_id)) {
       continue;
     }
     const summary = `${course.name} · ${lesson.title || `第 ${lesson.index_num} 讲`}`;

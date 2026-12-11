@@ -1147,7 +1147,20 @@
       return commandAllItems().filter((item) => item.group === "最近" || !recentIds.has(item.id));
     }
     const local = commandBaseItems().filter((item) => `${item.label} ${item.hint || ""}`.toLowerCase().includes(query));
-    const fts = asArray(state.command.hits).map((hit, idx) => {
+    const rawHits = asArray(state.command.hits);
+    const asrSigSet = new Set(
+      rawHits
+        .filter((h) => h.docType === "asr" && h.lessonId && h.page)
+        .map((h) => `${h.lessonId}|${h.page}|${String(h.snippet || "").replace(/[…\s]/g, "").slice(0, 36)}`)
+    );
+    const dedupedHits = rawHits.filter((hit) => {
+      if (hit.docType !== "slide" || !hit.lessonId || !hit.page) return true;
+      const snip = String(hit.snippet || "");
+      if (snip.includes("个人批注")) return true;
+      const cleanSnip = snip.replace(/^课堂原话摘录：/, "").replace(/[…\s]/g, "").slice(0, 36);
+      return !asrSigSet.has(`${hit.lessonId}|${hit.page}|${cleanSnip}`);
+    });
+    const fts = dedupedHits.map((hit, idx) => {
       const isNoteHit = hit.docType === "slide" && String(hit.snippet || "").includes("个人批注");
       const typeName = isNoteHit ? "批注" : docTypeLabel(hit.docType);
       const showTs =
@@ -2621,7 +2634,8 @@
         const detail = state.details.get(course.id);
         const lessons = asArray(detail && detail.lessons);
         const lessonCount = Math.max(lessons.length, Number(pick(course, "lessonCount", "lesson_count")) || 0);
-        const slideTotal = lessons.reduce((sum, lesson) => sum + asArray(pick(lesson, "slides")).length, 0);
+        const loadedSlideTotal = lessons.reduce((sum, lesson) => sum + asArray(pick(lesson, "slides")).length, 0);
+        const slideTotal = Math.max(loadedSlideTotal, Number(pick(course, "slideCount", "slide_count")) || 0);
         const sessionCount = Math.max(scheduledSessions(course).length, lessonCount);
         const binding = zhiyunBindingFor(course.id);
         const sync = zhiyunSyncFor(course.id);
@@ -3008,12 +3022,17 @@
         </div>`)
       .join("");
 
+    const readyCollectedCount = collectedEntries.filter((entry) => {
+      const l = entry.lesson;
+      return asArray(pick(l, "slides")).length > 0 || asArray(pick(l, "asr")).length > 0;
+    }).length;
+    const pendingPublishCount = Math.max(0, collectedEntries.length - readyCollectedCount);
     const tabBody = lessonEntries.length
       ? `<div class="lesson-groups">
           ${
             collectedEntries.length
               ? `<div class="lesson-group">
-                  <div class="lesson-group-head"><span>已入库课次</span><small>${collectedEntries.length} 讲已就绪，点击进入 PPT × ASR 逐页批注工作台</small></div>
+                  <div class="lesson-group-head"><span>已入库课次</span><small>${readyCollectedCount} 讲已有课件/转写${pendingPublishCount ? `，${pendingPublishCount} 讲待发布` : ""}，点击进入工作台</small></div>
                   <div class="lesson-list">${collectedRows}</div>
                 </div>`
               : ""
@@ -3678,7 +3697,7 @@
               <button type="button" class="btn btn-ghost btn-xs" data-slide-note-toggle="${page}">${note.text ? "编辑批注" : "批注"}</button>
               ${
                 replayHref
-                  ? `<a class="replay-capsule mono" href="${esc(replayHref)}" target="_blank" rel="noreferrer noopener" title="打开智云回放并在可支持时定位到该时间点">${ICONS.play} ${esc(seconds ? span : "回放")}</a>`
+                  ? `<a class="replay-capsule mono" href="${esc(replayHref)}" target="_blank" rel="noreferrer noopener" title="在新标签页打开智云回放（若浏览器尚未登录浙大通行证需先登录一次）">${ICONS.play} ${esc(seconds ? span : "回放")}</a>`
                   : studioAudioSrc && (seconds > 0 || pageSegments.length > 0)
                     ? `<button type="button" class="replay-capsule mono" data-seek-audio="${seconds || Number(pick(pageSegments[0], "startSec", "start_sec")) || 0}" title="点击跳转至该页时间点试听">${ICONS.play} ${esc(seconds ? span : fmtDuration(Number(pick(pageSegments[0], "startSec", "start_sec")) || 0))}${demoReplayPlaceholder ? " · 试听" : ""}</button>`
                     : seconds
@@ -3938,7 +3957,7 @@
             : `<span>${asr.length} 段原始 ASR</span>`
         }
         ${taggedCount ? `<span>已标记 ${taggedCount} 页</span>` : ""}
-        ${replayUrl ? `<span>回放可直达</span>` : studioAudioSrc ? `<span>支持页内时间点播放</span>` : ""}
+        ${replayUrl ? `<span>含智云回放链接（需浏览器登录浙大通行证）</span>` : studioAudioSrc ? `<span>支持页内时间点播放</span>` : ""}
       </div>
       ${
         studioAudioSrc
@@ -6041,11 +6060,22 @@
   const timetablePeriods = () => {
     const cfg = timetableConfig();
     const info = termInfo();
+    const preview = state.timetable.preview || null;
+    const previewCourses = asArray(preview && preview.courses);
+    const hasEngineerCourse = (list) =>
+      list.some((course) => {
+        const textBlob = `${pick(course, "campus") || ""} ${pick(course, "location") || ""} ${asArray(
+          pick(course, "schedule") || pick(course, "rawSchedule") || pick(course, "calibratedSchedule")
+        )
+          .map((s) => pick(s, "room") || "")
+          .join(" ")}`;
+        return textBlob.includes("工程师学院") || textBlob.includes("工教");
+      });
     const engineer =
       Boolean(cfg.bellProfile && cfg.bellProfile.isEngineerCampus) ||
-      state.courses.some((course) =>
-        `${pick(course, "campus") || ""} ${pick(course, "location") || ""}`.includes("工程师学院")
-      );
+      Boolean(preview && preview.bellProfile && preview.bellProfile.isEngineerCampus) ||
+      hasEngineerCourse(state.courses) ||
+      hasEngineerCourse(previewCourses);
     const configured = asArray(cfg.bellProfile && cfg.bellProfile.periods);
     const official = asArray(info.term && info.term.periods);
     const periods = [];
@@ -6192,7 +6222,7 @@
     const savedAccount = Boolean(state.vault && state.vault.configured);
     const mode = state.timetable.mode === "advanced" && advancedAvailable ? "advanced" : "fast";
     return `<div class="tlt-page">
-      <div class="tlt-onboard">
+      <div class="tlt-onboard ${state.timetable.preview ? "is-confirm" : ""}">
         ${
           state.timetable.preview || state.timetable.importing
             ? ""
@@ -6498,7 +6528,7 @@
         ${renderTimetableBoard(week, dates)}
         <div class="tlt-toolbar">
           <span class="tlt-legend"><i></i>课程块</span>
-          <span>${ICONS.clock}${esc(engLabel)} · ${info.official ? "以教务与学院公告为准" : "本地参考周历，连接教务后自动对齐官方校历"}</span>
+          <span>${ICONS.clock}${esc(engLabel)} · ${info.official ? "固定排课按官方周历连续展开，法定节假日调停课以学院通知为准" : "本地参考周历，连接教务后自动对齐官方校历"}</span>
           <span class="tlt-toolbar-hint">点击任意课程块进入「课程资料」</span>
         </div>
       </section>
@@ -7032,12 +7062,19 @@
       <div class="tlt-confirm-head">
         <span class="tlt-kicker">第 3 步 · 导入结果确认</span>
         <h2>确认并固定课表</h2>
-        <p>下面就是固定后的课表；${changed.length ? "带角标的课程为本次校准结果，点击课块或下方课程名可切回教务原始排课。" : "本次没有校准差异。"}核对后点击底部按钮才会写入「我的课表」。</p>
+        <p>${
+          preview.mode === "advanced"
+            ? changed.length
+              ? "下面就是固定后的课表；带角标的课程为本次备注校准结果，点击课块或下方课程名可切回教务原始排课。"
+              : "下面就是固定后的课表；高级模式已核对教务备注，未发现排课差异。"
+            : "快速模式已直接按研究生教务排课网格生成预览（未解析教务备注）；如备注含顺延、单双周、节假日调休或换教室，请先人工核对再确认。"
+        }</p>
       </div>
       <div class="tlt-confirm-summary">
         <span><b>${Number(summary.totalCourses) || courses.length}</b> 门课程</span>
         <span><b>${selectedCount}</b> 门采用校准</span>
         <span><b>${unscheduled.length || Number(summary.unscheduledCourses) || 0}</b> 门待通知/未排课</span>
+        <span>${timetablePeriods()[10].start === "18:00" ? "工程师学院作息（11节 18:00）" : "标准作息"}</span>
         <span class="tlt-confirm-mode">${mode}</span>
       </div>
       ${warning ? `<div class="tlt-error">${ICONS.alert}<span>${esc(warning)}</span></div>` : ""}
@@ -7073,7 +7110,9 @@
               <summary>查看校准说明（${changed.length} 门${warningCourses.length ? ` · ${warningCourses.length} 门有提示` : ""}）</summary>
               ${details}
             </details>`
-          : `<div class="tlt-confirm-empty">${ICONS.check} 本次没有需要校准的排课差异，确认后直接固定教务原始课表。</div>`
+          : preview.mode === "advanced"
+            ? `<div class="tlt-confirm-empty">${ICONS.check} 高级模式未发现需要校准的教务备注差异，确认后固定教务课表。</div>`
+            : `<div class="tlt-confirm-empty">${ICONS.info} 快速模式已跳过教务备注解析；固定排课按官方周历连续展开，如遇节假日调停课或备注改期，请以学院通知为准。</div>`
       }
       ${
         unscheduled.length
@@ -7678,6 +7717,7 @@
 
   const renderOnboardingPage = () => {
     const forced = Boolean(state.forceOnboarding);
+    const inImportFlow = Boolean(state.timetable.importing || state.timetable.preview);
     return `<div class="onboard-shell">
       <header class="onboard-head">
         <div class="onboard-brand">
@@ -7689,7 +7729,10 @@
         </div>
         ${forced ? `<button type="button" class="btn btn-ghost btn-sm" data-exit-onboarding>退出引导</button>` : ""}
       </header>
-      <section class="onboard-alt-grid" aria-label="免登录快速开始">
+      ${
+        inImportFlow
+          ? ""
+          : `<section class="onboard-alt-grid" aria-label="免登录快速开始">
         <button type="button" class="card onboard-alt-card" data-demo-seed>
           <span class="onboard-alt-icon">${ICONS.sparkles}</span>
           <span class="onboard-alt-copy">
@@ -7707,7 +7750,8 @@
           <span class="onboard-alt-arrow">${ICONS.arrowRight}</span>
         </button>
       </section>
-      <div class="onboard-divider"><span>或连接浙大研究生教务账号（yjsy）自动同步</span></div>
+      <div class="onboard-divider"><span>或连接浙大研究生教务账号（yjsy）自动同步</span></div>`
+      }
       ${renderTimetableEmpty()}
     </div>`;
   };
