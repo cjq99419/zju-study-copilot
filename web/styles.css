@@ -1347,9 +1347,12 @@ mark {
 .tlt-board {
   display: grid;
   grid-template-columns: 58px repeat(7, minmax(0, 1fr));
-  grid-template-rows: 44px repeat(14, 42px);
+  grid-template-rows: 44px repeat(var(--tlt-rows, 14), 42px);
   min-width: 720px;
   position: relative;
+}
+.tlt-board.is-head-only {
+  grid-template-rows: 44px;
 }
 
 .tlt-corner {
@@ -1523,34 +1526,42 @@ mark {
   text-overflow: ellipsis;
 }
 
+.tlt-empty-wrap {
+  background: var(--bg-surface);
+}
 .tlt-empty {
-  grid-column: 2 / -1;
-  grid-row: 3 / 11;
-  z-index: 3;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 6px;
+  min-height: 240px;
   text-align: center;
-  padding: 24px;
+  padding: 40px 24px;
+  background: var(--bg-surface);
   color: var(--ink-secondary);
 }
 .tlt-empty-icon {
-  width: 36px;
-  height: 36px;
+  width: 40px;
+  height: 40px;
+  margin-bottom: 4px;
   border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
   background: var(--bg-subtle);
   color: var(--ink-muted);
   display: grid;
   place-items: center;
 }
 .tlt-empty strong {
-  font-size: 14px;
+  font-size: 14.5px;
+  font-weight: 600;
   color: var(--ink-primary);
 }
-.tlt-empty span {
+.tlt-empty-desc,
+.tlt-empty span:not(.tlt-empty-icon) {
+  max-width: 420px;
   font-size: 12.5px;
+  line-height: 1.6;
   color: var(--ink-muted);
 }
 
@@ -2402,6 +2413,19 @@ body.is-onboarding .workspace:has(.tlt-onboard.is-confirm) {
   font-size: 12px;
   color: var(--amber);
 }
+.tlt-confirm > .tlt-scroll,
+.tlt-confirm > .tlt-empty-wrap {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+.tlt-confirm > .tlt-scroll {
+  overflow-x: auto;
+}
+.tlt-confirm .tlt-empty {
+  min-height: 200px;
+  padding: 32px 24px;
+}
 .tlt-confirm .tlt-block:not([data-tt-confirm-toggle]) {
   cursor: default;
 }
@@ -3062,18 +3086,19 @@ body.is-onboarding .workspace:has(.tlt-onboard.is-confirm) {
 .slide-rail {
   position: sticky;
   top: calc(var(--topbar-height) + 16px);
-  max-height: calc(100vh - var(--topbar-height) - 36px);
-  overflow-y: auto;
-  padding: 14px 12px;
+  height: min(680px, calc(100vh - var(--topbar-height) - 48px));
+  overflow: hidden;
+  padding: 14px 12px 10px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
 }
 .slide-rail-head {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 4px 6px;
+  padding: 0 4px 2px;
   font-size: 12.5px;
   font-weight: 600;
   color: var(--ink-primary);
@@ -3084,16 +3109,28 @@ body.is-onboarding .workspace:has(.tlt-onboard.is-confirm) {
   color: var(--ink-muted);
 }
 .slide-rail-controls {
-  margin-bottom: 6px;
+  flex: none;
+  margin-bottom: 2px;
 }
 .slide-rail-controls .input {
   height: 32px;
   font-size: 12.5px;
 }
+.slide-rail-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding-right: 2px;
+  overscroll-behavior: contain;
+}
 
 .slide-nav-item {
+  flex: none;
   display: grid;
-  grid-template-columns: 26px minmax(0, 1fr) auto;
+  grid-template-columns: 30px minmax(0, 1fr) auto;
   align-items: center;
   gap: 6px;
   width: 100%;
@@ -4082,7 +4119,7 @@ body.is-onboarding .workspace:has(.tlt-onboard.is-confirm) {
   }
   .slide-rail {
     position: static;
-    max-height: 240px;
+    height: 260px;
   }
   .settings-layout {
     grid-template-columns: minmax(0, 1fr);
@@ -4376,9 +4413,9 @@ body.is-onboarding .workspace:has(.tlt-onboard.is-confirm) {
    15. Studio Slide Markers, Collapsible Margin Notes & Timestamp Highlight
    -------------------------------------------------------------------------- */
 .slide-rail-filter-bar {
+  flex: none;
   display: flex;
   gap: 4px;
-  margin-bottom: 6px;
 }
 .slide-rail-filter-btn {
   flex: 1;
