@@ -572,6 +572,47 @@ export function createAppApi({
       syncLogs: recentSyncLogs(15),
       indexStats: knowledgeIndex.stats(),
       counts: counts(),
+      recentLessons: db
+        .prepare(
+          `SELECT l.id, l.course_id, l.index_num, l.title, l.date, l.slides_json, l.asr_json,
+                  c.name AS course_name, c.color AS course_color
+           FROM lessons l
+           JOIN courses c ON c.id = l.course_id
+           WHERE (l.slides_json NOT IN ('', '[]') OR l.asr_json NOT IN ('', '[]'))
+             AND (
+               NOT EXISTS (
+                 SELECT 1 FROM zhiyun_bindings b
+                 WHERE b.course_id = l.course_id AND b.status = 'active'
+               )
+               OR l.zhiyun_binding_id IN (
+                 SELECT id FROM zhiyun_bindings
+                 WHERE course_id = l.course_id AND status = 'active'
+               )
+               OR (
+                 l.zhiyun_binding_id = ''
+                 AND (
+                   l.zhiyun_course_id = ''
+                   OR l.zhiyun_course_id IN (
+                     SELECT zhiyun_course_id FROM zhiyun_bindings
+                     WHERE course_id = l.course_id AND status = 'active'
+                   )
+                 )
+               )
+             )
+           ORDER BY l.date DESC, l.updated_at DESC
+           LIMIT 6`
+        )
+        .all()
+        .map((row) => ({
+          id: row.id,
+          courseId: row.course_id,
+          courseName: row.course_name,
+          courseColor: row.course_color || '#1D4ED8',
+          indexNum: Number(row.index_num) || 1,
+          title: row.title || '',
+          date: row.date || '',
+          slideCount: parseJson(row.slides_json, []).length
+        })),
       timetable: timetableImporter.getConfig(),
       zhiyun: {
         bindings: zhiyunBinding.listBindings(),
@@ -2370,7 +2411,10 @@ export function createAppApi({
         ? localTermStart
         : fallbackMonday;
     const termStartDates = { '*': resolvedTermStart };
-    const ics = exportScheduleToIcs(db, { courseIds, includeAssignments, termStartDates });
+    const bellProfile = ['main', 'engineer', 'auto'].includes(String(allSettings?.bellProfile || ''))
+      ? String(allSettings.bellProfile)
+      : 'auto';
+    const ics = exportScheduleToIcs(db, { courseIds, includeAssignments, termStartDates, bellProfile });
     res.writeHead(200, {
       'Content-Type': 'text/calendar; charset=utf-8',
       'Content-Disposition': 'attachment; filename="study-copilot.ics"',

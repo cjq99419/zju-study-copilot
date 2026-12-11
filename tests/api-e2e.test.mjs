@@ -2016,4 +2016,106 @@ describe('ZJU Study Copilot HTTP + SSE API', () => {
     assert.equal(searchRes.json.results[0].page, 34);
     assert.equal(searchRes.json.results[0].timestampSec, 2465);
   });
+
+  test('设置校区作息 bellProfile 同步生效于 .ics 导出晚课时间并中文化作业来源', async () => {
+    await ctx.request('/api/settings', { method: 'PUT', body: { localTermStart: '2026-09-14', bellProfile: 'main' } });
+    const cRes = await ctx.request('/api/courses', {
+      method: 'POST',
+      body: {
+        name: '晚课作息切换验证',
+        schedule: [
+          {
+            dayOfWeek: 3,
+            startPeriod: 11,
+            endPeriod: 13,
+            startTime: '18:00',
+            endTime: '20:25',
+            weeks: [1],
+            room: '紫金港东二'
+          }
+        ]
+      }
+    });
+    const cid = cRes.json.course.id;
+    await ctx.request('/api/assignments', {
+      method: 'POST',
+      body: { courseId: cid, title: '主校区晚课作业', dueDate: '2026-09-18', dueTime: '23:59' }
+    });
+
+    const icsMain = await ctx.request(`/api/export/ics?courseId=${encodeURIComponent(cid)}`);
+    assert.equal(icsMain.status, 200);
+    assert.ok(icsMain.text.includes('DTSTART;TZID=Asia/Shanghai:20260916T185000'));
+    assert.ok(icsMain.text.includes('DTEND;TZID=Asia/Shanghai:20260916T211500'));
+    assert.ok(icsMain.text.includes('来源：手动登记'));
+    assert.ok(!icsMain.text.includes('来源：manual'));
+
+    await ctx.request('/api/settings', { method: 'PUT', body: { bellProfile: 'engineer' } });
+    const icsEng = await ctx.request(`/api/export/ics?courseId=${encodeURIComponent(cid)}`);
+    assert.ok(icsEng.text.includes('DTSTART;TZID=Asia/Shanghai:20260916T180000'));
+    assert.ok(icsEng.text.includes('DTEND;TZID=Asia/Shanghai:20260916T202500'));
+  });
+
+  test('GET /api/bootstrap 返回 recentLessons，且智云通用标题第2-5节在检索中区分讲次与日期', async () => {
+    const cRes = await ctx.request('/api/courses', { method: 'POST', body: { name: '工程经济学测试' } });
+    const cid = cRes.json.course.id;
+    ctx.api.db.prepare(
+      `INSERT INTO lessons (id, course_id, index_num, title, date, slides_json, asr_json, evidence_status, ppt_status, asr_status, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      'econ-l2',
+      cid,
+      2,
+      '第2-5节',
+      '2026-11-14',
+      JSON.stringify([{ page: 2, title: '现金流量', createdSec: 467 }]),
+      JSON.stringify([{ startSec: 467, endSec: 480, text: '净现值与内部收益率的判别标准。' }]),
+      'ready',
+      'ready',
+      'ready',
+      '2026-11-14T10:00:00Z'
+    );
+    ctx.api.knowledgeIndex.rebuild();
+
+    const boot = await ctx.request('/api/bootstrap');
+    assert.equal(boot.status, 200);
+    assert.ok(Array.isArray(boot.json.recentLessons));
+    assert.ok(boot.json.recentLessons.some((l) => l.id === 'econ-l2' && l.slideCount === 1));
+
+    const search = await ctx.request('/api/search?q=' + encodeURIComponent('内部收益率') + '&courseIds=' + encodeURIComponent(cid));
+    assert.equal(search.status, 200);
+    assert.equal(search.json.results[0].lessonTitle, '第 2 讲（11-14）');
+  });
+
+  test('单讲 Markdown 导出在对应页内联个人批注，并将我的批注汇总置于长 ASR 之前', async () => {
+    const cRes = await ctx.request('/api/courses', { method: 'POST', body: { name: '批注位置验证课' } });
+    const cid = cRes.json.course.id;
+    const up = await ctx.request(`/api/courses/${encodeURIComponent(cid)}/materials`, {
+      method: 'POST',
+      body: {
+        lessonTitle: '第 1 讲 现金流',
+        name: 'l1.md',
+        textContent: '# 现金流定义\n- 实际发生才计入'
+      }
+    });
+    const lid = up.json.lesson.id;
+    await ctx.request(`/api/courses/${encodeURIComponent(cid)}/materials`, {
+      method: 'POST',
+      body: {
+        lessonId: lid,
+        name: 'l1.srt',
+        textContent: '1\n00:00:05,000 --> 00:00:10,000\n现金流按实际发生时间计算。'
+      }
+    });
+    const annRes = await ctx.request(`/api/lessons/${encodeURIComponent(lid)}/annotations`, {
+      method: 'POST',
+      body: { page: 1, tag: 'exam', text: '注意应收款未实际发生不算现金流' }
+    });
+    assert.equal(annRes.status, 200);
+
+    const mdRes = await ctx.request(`/api/lessons/${encodeURIComponent(lid)}/markdown`);
+    assert.equal(mdRes.status, 200);
+    const md = mdRes.json.markdown;
+    assert.ok(md.includes('- **我的批注**：[考点] 注意应收款未实际发生不算现金流'));
+    assert.ok(md.indexOf('## 我的批注') < md.indexOf('## 课堂原始转写（ASR）'));
+  });
 });

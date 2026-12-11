@@ -15,6 +15,7 @@ export const DEFAULT_APP_SETTINGS=Object.freeze({
  academicYear:new Date().getFullYear(),
  academicCalendar:null,
  localTermStart:'',
+ bellProfile:'auto', // 'auto' | 'main' | 'engineer'
  onboardingCompleted:false,
  demoMode:false,
  timetableModel:{mode:'builtin'}, // builtin | custom (custom model stored in llm_models)

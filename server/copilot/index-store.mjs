@@ -231,8 +231,22 @@ export function createKnowledgeIndex(db) {
 
   const TAG_LABELS = { key: '重点', exam: '考点', question: '疑问' };
 
+  function displayLessonTitle(lesson) {
+    const raw = String(lesson.title || '').trim();
+    const num = Number(lesson.index_num) || 0;
+    const shortDate = String(lesson.date || '').slice(5, 10);
+    const generic =
+      !raw ||
+      /^(第\s*)?\d+(\s*[-–~～]\s*\d+)?\s*节$/.test(raw) ||
+      /^\d{1,2}:\d{2}\s*[-–~～]\s*\d{1,2}:\d{2}$/.test(raw);
+    if (!generic) return raw;
+    const base = num > 0 ? `第 ${num} 讲` : raw || '课次';
+    return shortDate ? `${base}（${shortDate}）` : base;
+  }
+
   function buildLessonDocs(lesson, courseName) {
     const docs = [];
+    const lessonLabel = displayLessonTitle(lesson);
     const notes = parseJsonValue(lesson.notes_json, {});
     const notesLines = [];
     if (lesson.summary) notesLines.push(`摘要：${lesson.summary}`);
@@ -257,9 +271,9 @@ export function createKnowledgeIndex(db) {
       courseId: lesson.course_id,
       courseName,
       lessonId: lesson.id,
-      lessonTitle: lesson.title,
+      lessonTitle: lessonLabel,
       replayUrl: lesson.replay_url || '',
-      title: lesson.title,
+      title: lessonLabel,
       body: notesLines.join('\n')
     });
 
@@ -306,7 +320,7 @@ export function createKnowledgeIndex(db) {
           courseId: lesson.course_id,
           courseName,
           lessonId: lesson.id,
-          lessonTitle: lesson.title,
+          lessonTitle: lessonLabel,
           page,
           timestampSec: hasTiming && Number.isFinite(startSec) ? startSec : null,
           replayUrl: lesson.replay_url || '',
@@ -363,14 +377,14 @@ export function createKnowledgeIndex(db) {
           courseId: lesson.course_id,
           courseName,
           lessonId: lesson.id,
-          lessonTitle: lesson.title,
+          lessonTitle: lessonLabel,
           page,
           timestampSec: Number.isFinite(startSec) ? startSec : null,
           endSec: Number.isFinite(endSec) ? endSec : null,
           source: chunk.source || 'zhiyun',
           confidence: chunk.confidence ?? null,
           replayUrl: lesson.replay_url || '',
-          title: `${lesson.title} · 语音识别 第 ${index + 1} 段`,
+          title: `${lessonLabel} · 语音识别 第 ${index + 1} 段`,
           body: text
         });
       });

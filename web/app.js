@@ -547,6 +547,16 @@
     if (!match) return { meta: [], body: normalized };
     const meta = [];
     for (const row of match[1].split("\n")) {
+      const listItem = row.match(/^\s+-\s+(.*)$/);
+      if (listItem && meta.length) {
+        let itemVal = listItem[1].trim();
+        if ((itemVal.startsWith('"') && itemVal.endsWith('"')) || (itemVal.startsWith("'") && itemVal.endsWith("'"))) {
+          itemVal = itemVal.slice(1, -1);
+        }
+        const prev = meta[meta.length - 1];
+        prev.value = prev.value ? `${prev.value}、${itemVal}` : itemVal;
+        continue;
+      }
       const kv = row.match(/^([A-Za-z0-9_-]+)\s*:\s*(.*)$/);
       if (!kv) continue;
       let val = kv[2].trim();
@@ -573,6 +583,7 @@
         time: "时间",
         location: "地点",
         replay: "回放链接",
+        replay_url: "回放链接",
         tags: "标签"
       };
       html.push(
@@ -772,27 +783,48 @@
           .join("");
     }
 
-    const shortcuts = allLessons()
+    const loadedShortcuts = allLessons()
       .filter(
         ({ lesson }) =>
           pick(lesson, "noteStatus", "note_status") === "ready" ||
           asArray(pick(lesson, "slides")).length > 0 ||
           asArray(pick(lesson, "asr")).length > 0
       )
-      .slice(0, 3);
+      .map(({ course, lesson }) => ({
+        courseId: (course && course.id) || "",
+        courseName: (course && course.name) || "",
+        courseColor: (course && course.color) || "#1D4ED8",
+        lessonId: lesson.id,
+        indexNum: pick(lesson, "indexNum", "index_num") || "",
+        sub: formatLessonTitle(lesson)
+      }));
+    const seenShortcutIds = new Set(loadedShortcuts.map((s) => s.lessonId));
+    for (const item of asArray(state.recentLessons)) {
+      if (!item || !item.id || seenShortcutIds.has(item.id)) continue;
+      seenShortcutIds.add(item.id);
+      loadedShortcuts.push({
+        courseId: item.courseId || "",
+        courseName: item.courseName || "",
+        courseColor: item.courseColor || "#1D4ED8",
+        lessonId: item.id,
+        indexNum: item.indexNum || "",
+        sub: item.date ? `${String(item.date).slice(5, 10)}${item.slideCount ? ` · ${item.slideCount} 页` : ""}` : item.title || ""
+      });
+    }
+    const shortcuts = loadedShortcuts.slice(0, 3);
     const shortcutsHost = document.getElementById("sidebar-shortcuts");
     if (shortcutsHost) {
       shortcutsHost.innerHTML = shortcuts.length
         ? shortcuts
-            .map(({ course, lesson }) => {
+            .map((item) => {
               const active =
-                state.view === "lesson-studio" && state.activeCourseId === (course && course.id) && state.activeLessonId === lesson.id;
+                state.view === "lesson-studio" && state.activeCourseId === item.courseId && state.activeLessonId === item.lessonId;
               return `
-              <button type="button" class="shortcut-item ${active ? "is-active" : ""}" data-open-studio="${esc((course && course.id) || "")}|${esc(lesson.id)}">
-                <span class="shortcut-dot" style="background:${esc((course && course.color) || "#1D4ED8")}"></span>
+              <button type="button" class="shortcut-item ${active ? "is-active" : ""}" data-open-studio="${esc(item.courseId)}|${esc(item.lessonId)}">
+                <span class="shortcut-dot" style="background:${esc(item.courseColor)}"></span>
                 <span class="shortcut-meta">
-                  <span class="shortcut-title">${esc((course && course.name) || "")} · 第 ${esc(pick(lesson, "indexNum", "index_num") || "")} 讲</span>
-                  <span class="shortcut-sub">${esc(formatLessonTitle(lesson))}</span>
+                  <span class="shortcut-title">${esc(item.courseName)} · 第 ${esc(item.indexNum)} 讲</span>
+                  <span class="shortcut-sub">${esc(item.sub)}</span>
                 </span>
               </button>`;
             })
@@ -1215,13 +1247,16 @@
       }
     });
     const qTrim = String(state.command.query || "").trim();
+    const pendingSearch = Boolean(state.command.searching || state.command.timer);
     const emptyMsg =
-      qTrim.length >= 2 && !state.command.searching
-        ? `<div class="cmdk-empty">
-            <div>未命中课堂转写、批注或文本课件</div>
-            <div class="cmdk-empty-hint">智云课堂 PPT 为原图截图（暂不含图内文字 OCR）；建议改搜老师口头原话关键词或个人批注。</div>
-          </div>`
-        : `<div class="cmdk-empty">没有匹配的命令或知识条目</div>`;
+      qTrim.length >= 2 && pendingSearch
+        ? `<div class="cmdk-empty">正在检索全库转写、批注与文本课件…</div>`
+        : qTrim.length >= 2
+          ? `<div class="cmdk-empty">
+              <div>未命中课堂转写、批注或文本课件</div>
+              <div class="cmdk-empty-hint">智云课堂 PPT 为原图截图（暂不含图内文字 OCR）；建议改搜老师口头原话关键词或个人批注。</div>
+            </div>`
+          : `<div class="cmdk-empty">没有匹配的命令或知识条目</div>`;
     listEl.innerHTML = items.length ? html : emptyMsg;
   };
 
@@ -1538,6 +1573,7 @@
     state.syncLogs = asArray(boot.syncLogs);
     state.indexStats = boot.indexStats || {};
     state.counts = boot.counts || {};
+    state.recentLessons = asArray(boot.recentLessons);
     if (boot.zhiyun && typeof boot.zhiyun === "object") {
       state.zhiyun.bindings = asArray(boot.zhiyun.bindings);
       state.zhiyun.jobs = asArray(boot.zhiyun.jobs);
@@ -3098,10 +3134,18 @@
         </div>`;
 
     const description = String(pick(course, "description") || "").trim();
+    const campusStr = String(pick(course, "campus") || "").trim();
+    const locStr = String(course.location || "").trim();
+    const mergedLocation =
+      campusStr && locStr
+        ? locStr.includes(campusStr)
+          ? locStr
+          : `${campusStr} · ${locStr}`
+        : campusStr || locStr;
     const facts = [
       { label: "上课时间", value: scheduleSummary(asArray(pick(course, "schedule"))) },
       { label: "任课教师", value: course.teacher || "" },
-      { label: "上课地点", value: [pick(course, "campus"), course.location].filter(Boolean).join(" · ") },
+      { label: "上课地点", value: mergedLocation },
       { label: "学分", value: course.credits !== null && course.credits !== undefined && String(course.credits) !== "" ? `${course.credits} 学分` : "" },
       { label: "学期", value: course.semester || "" }
     ].filter((fact) => fact.value);
@@ -3170,7 +3214,7 @@
         <div class="course-hero-top">
           <div class="course-hero-top-left">
             <button type="button" class="btn btn-ghost btn-xs" data-nav="courses">${ICONS.arrowLeft} 课程资料</button>
-            ${course.code ? `<span class="badge badge-neutral mono">${esc(course.code)}</span>` : ""}
+            ${course.code && !/^[0-9A-Fa-f]{24,}$/.test(String(course.code).trim()) ? `<span class="badge badge-neutral mono">${esc(course.code)}</span>` : ""}
             ${course.semester ? `<span class="badge badge-blue">${esc(course.semester)}</span>` : ""}
           </div>
           <div class="toolbar-group">
@@ -3190,6 +3234,18 @@
                 ${facts
                   .map(
                     (fact) => `<div class="course-fact"><span>${esc(fact.label)}</span><b>${esc(fact.value)}</b></div>`
+                  )
+                  .join("")}
+              </div>`
+            : ""
+        }
+        ${
+          ruleEntries.length
+            ? `<div class="course-remarks-callout">
+                ${ruleEntries
+                  .map(
+                    (entry) =>
+                      `<div class="course-remark-item"><b>${esc(entry.title)}：</b><span>${esc(entry.body)}</span></div>`
                   )
                   .join("")}
               </div>`
@@ -3743,7 +3799,7 @@
           </div>
           ${
             hasImage
-              ? `<div class="media-frame"><img class="slide-thumb" src="${esc(pick(slide, "imgUrl", "img_url"))}" alt="第 ${page} 页课件图片" loading="lazy" style="max-height:460px;object-fit:contain"/></div>`
+              ? `<div class="media-frame"><img class="slide-thumb" src="${esc(pick(slide, "imgUrl", "img_url"))}" alt="第 ${page} 页课件图片" loading="lazy" /></div>`
               : ""
           }
           ${
@@ -6111,23 +6167,29 @@
           .join(" ")}`;
         return textBlob.includes("工程师学院") || textBlob.includes("工教");
       });
-    const engineer =
+    const bellOverride = String((state.settings && state.settings.bellProfile) || "auto");
+    const autoEngineer =
       Boolean(cfg.bellProfile && cfg.bellProfile.isEngineerCampus) ||
       Boolean(preview && preview.bellProfile && preview.bellProfile.isEngineerCampus) ||
       hasEngineerCourse(state.courses) ||
       hasEngineerCourse(previewCourses);
+    const engineer = bellOverride === "engineer" ? true : bellOverride === "main" ? false : autoEngineer;
     const configured = asArray(cfg.bellProfile && cfg.bellProfile.periods);
     const official = asArray(info.term && info.term.periods);
+    const maxPeriod = engineer ? 14 : 13;
     const periods = [];
-    for (let n = 1; n <= 14; n += 1) {
+    for (let n = 1; n <= maxPeriod; n += 1) {
       const match =
-        configured.find((item) => Number(item.n) === n) ||
+        (bellOverride === "auto" ? configured.find((item) => Number(item.n) === n) : null) ||
         official.find((item) => Number(item.n) === n) ||
         PERIODS[n - 1] ||
         { start: "", end: "" };
       let start = match.start || "";
       let end = match.end || "";
-      if (engineer && ENGINEER_EVENING_FALLBACK[n]) {
+      if (bellOverride === "main" && PERIODS[n - 1]) {
+        start = PERIODS[n - 1].start;
+        end = PERIODS[n - 1].end;
+      } else if (engineer && ENGINEER_EVENING_FALLBACK[n]) {
         start = ENGINEER_EVENING_FALLBACK[n].start;
         end = ENGINEER_EVENING_FALLBACK[n].end;
       }
@@ -6310,7 +6372,7 @@
         }
         <div class="tlt-field">
           <div class="tlt-field-head"><span class="tlt-label">学号</span><span class="tlt-hint">${savedAccount ? "留空则使用已保存账号" : "统一身份认证学号"}</span></div>
-          <input id="tt-student-id" class="input mono" type="text" inputmode="numeric" autocomplete="username" placeholder="请输入学号" value="${esc(form.username)}" />
+          <input id="tt-student-id" class="input mono" type="text" inputmode="numeric" autocomplete="username" placeholder="${savedAccount ? "留空则使用已保存学号" : "请输入学号"}" value="${esc(form.username)}" />
         </div>
         <div class="tlt-field">
           <div class="tlt-field-head"><span class="tlt-label">统一身份认证密码</span><span class="tlt-hint">仅用于登录教务系统</span></div>
@@ -6476,11 +6538,9 @@
     const mode = timetableMode();
     const cfg = timetableConfig();
     const engLabel =
-      cfg.bellProfile && cfg.bellProfile.isEngineerCampus
+      timetablePeriods()[10].start === "18:00"
         ? "1–14 节 · 工程师学院作息"
-        : timetablePeriods()[10].start === "18:00"
-          ? "1–14 节 · 工程师学院作息"
-          : "1–14 节 · 标准作息";
+        : "1–13 节 · 主校区标准作息";
     const dots = [];
     for (let w = 1; w <= info.totalWeeks; w += 1) {
       const has = timetableWeekHasClass(w);
@@ -7155,6 +7215,23 @@
             : `<div class="tlt-confirm-empty">${ICONS.info} 快速模式已跳过教务备注解析；固定排课按官方周历连续展开，如遇节假日调停课或备注改期，请以学院通知为准。</div>`
       }
       ${
+        (() => {
+          const remarkCourses = courses
+            .map((course) => ({
+              name: course.name || course.id,
+              remark: String(pick(course, "remark") || (pick(course, "rules") && pick(course, "rules").notes) || "").trim()
+            }))
+            .filter((item) => item.remark);
+          if (!remarkCourses.length) return "";
+          return `<div class="tlt-confirm-remarks">
+            <div class="tlt-confirm-remarks-head">${ICONS.alert}<b>教务原始备注（共 ${remarkCourses.length} 门，请人工核对顺延 / 加课 / 教室说明）</b></div>
+            <ul class="tlt-confirm-remarks-list">${remarkCourses
+              .map((item) => `<li><b>${esc(item.name)}：</b>${esc(item.remark)}</li>`)
+              .join("")}</ul>
+          </div>`;
+        })()
+      }
+      ${
         unscheduled.length
           ? `<div class="tlt-confirm-unchanged"><span>待通知/未排课：</span>${unscheduled
               .map((course) => `<span class="tlt-confirm-plain-course">${esc(course.name || course.id)}</span>`)
@@ -7518,7 +7595,13 @@
     </section>`;
   };
 
-  const settingsSectionAppearance = () => `<section class="tlt-settings-section" id="sec-appearance">
+  const settingsSectionAppearance = () => {
+    const bellMode = String((state.settings && state.settings.bellProfile) || "auto");
+    const activeBellText =
+      timetablePeriods()[10].start === "18:00"
+        ? "当前生效：工程师学院作息（1–14 节，晚课第 11 节 18:00 起）"
+        : "当前生效：主校区作息（1–13 节，紫金港/玉泉等，晚课第 11 节 18:50 起）";
+    return `<section class="tlt-settings-section" id="sec-appearance">
       <div class="tlt-settings-head"><div><h3>界面主题</h3><p>只影响本机浏览器的显示</p></div></div>
       <div class="tlt-settings-body-inner">
         <div class="theme-switcher" role="group" aria-label="界面主题">
@@ -7526,7 +7609,17 @@
           <button type="button" class="theme-btn ${state.theme === "light" ? "is-active" : ""}" data-theme-value="light">浅色</button>
         </div>
       </div>
+      <div class="tlt-settings-head" style="margin-top:24px"><div><h3>校区作息表</h3><p>控制周课表晚课起止时刻与 .ics 日历导出时间</p></div></div>
+      <div class="tlt-settings-body-inner">
+        <div class="theme-switcher" role="group" aria-label="校区作息表">
+          <button type="button" class="theme-btn ${bellMode === "auto" ? "is-active" : ""}" data-bell-profile="auto">自动识别</button>
+          <button type="button" class="theme-btn ${bellMode === "main" ? "is-active" : ""}" data-bell-profile="main">主校区（11节 18:50）</button>
+          <button type="button" class="theme-btn ${bellMode === "engineer" ? "is-active" : ""}" data-bell-profile="engineer">工程师学院（11节 18:00）</button>
+        </div>
+        <p class="tlt-model-status" style="margin-top:10px">${ICONS.info}${esc(activeBellText)}</p>
+      </div>
     </section>`;
+  };
 
   const settingsSectionData = () => `<section class="tlt-settings-section" id="sec-data">
       <div class="tlt-settings-head"><div><h3>数据管理</h3><p>课表、课件与转写均保存在本机</p></div></div>
@@ -7580,7 +7673,7 @@
   const settingsTabs = () => [
     { id: "account", label: "浙大账号", desc: "统一身份认证" },
     { id: "model", label: "课表模型", desc: "高级模式校准" },
-    { id: "appearance", label: "外观", desc: "深色 / 浅色" },
+    { id: "appearance", label: "外观与作息", desc: "主题 · 校区作息" },
     { id: "data", label: "数据", desc: "本机存储" },
     { id: "advanced", label: "后台采集", desc: "智云自动同步" }
   ];
@@ -8221,8 +8314,12 @@
           );
           if (job && !state.zhiyun.activeJobId) pollZhiyunJob(job.id);
         }
-        if (before !== after && ["courses", "course-detail"].includes(state.view)) {
-          renderAll({ keepScroll: true });
+        if (before !== after) {
+          await loadBootstrap().catch(() => {});
+          renderSidebar();
+          if (["courses", "course-detail"].includes(state.view)) {
+            renderAll({ keepScroll: true });
+          }
         }
       } catch {
         /* 后台状态轮询失败不打扰用户；下一次继续 */
@@ -8359,7 +8456,7 @@
                 .map(
                   (item) => `<button type="button" class="zy-search-result" data-zy-open-result data-lesson-id="${esc(item.lessonId || "")}" data-page="${esc(item.page ?? "")}" data-time="${esc(item.timestampSec ?? "")}">
                     <span class="zy-search-result-top"><strong>${esc(item.lessonTitle || "课次")}</strong><span>${item.page ? `P.${esc(String(item.page))}` : ""}${item.timestampSec !== null && item.timestampSec !== undefined ? ` · ${esc(fmtDuration(item.timestampSec))}` : ""}</span></span>
-                    <span class="zy-search-result-body">${esc(item.snippet || item.body || "")}</span>
+                    <span class="zy-search-result-body">${highlightQuery(item.snippet || item.body || "", state.zhiyun.searchQuery || "")}</span>
                   </button>`
                 )
                 .join("")}</div>`
@@ -8996,6 +9093,27 @@
         return;
       }
 
+      const bellBtn = closest("[data-bell-profile]");
+      if (bellBtn) {
+        const bellProfile = String(bellBtn.dataset.bellProfile || "auto");
+        try {
+          const data = await api("/api/settings", { method: "PUT", body: { bellProfile } });
+          state.settings = data.settings || { ...state.settings, bellProfile };
+          renderAll({ keepScroll: true });
+          toast(
+            bellProfile === "main"
+              ? "已切换为主校区作息（11节 18:50）"
+              : bellProfile === "engineer"
+                ? "已切换为工程师学院作息（11节 18:00）"
+                : "已恢复按课程校区自动识别作息",
+            "success"
+          );
+        } catch (err) {
+          toast(err.message, "error");
+        }
+        return;
+      }
+
       const navBtn = closest("[data-nav]");
       if (navBtn) {
         navigateTo(navBtn.dataset.nav);
@@ -9573,9 +9691,13 @@
         const idx = allSlides.findIndex((s) => Number(pick(s, "page")) === page);
         if (idx >= state.slideVisibleLimit) state.slideVisibleLimit = idx + 15;
         renderAll({ keepScroll: true });
-        requestAnimationFrame(() => {
+        const jumpToCard = () => {
           const card = document.getElementById(`slide-card-${page}`);
-          if (card) card.scrollIntoView({ behavior: "smooth", block: "center" });
+          if (card) card.scrollIntoView({ behavior: "auto", block: "start" });
+        };
+        requestAnimationFrame(() => {
+          jumpToCard();
+          requestAnimationFrame(jumpToCard);
         });
         return;
       }

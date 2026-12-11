@@ -89,11 +89,32 @@ function courseNameOf(course) {
   return toStringValue(field(course, 'name', 'courseName', 'title')) || '未命名课程';
 }
 
+function isGenericPeriodTitle(title) {
+  const clean = String(title || '').trim();
+  if (!clean) return true;
+  return /^(第\s*)?\d+(\s*[-–~～]\s*\d+)?\s*节$/.test(clean) || /^\d{1,2}:\d{2}\s*[-–~～]\s*\d{1,2}:\d{2}$/.test(clean);
+}
+
 function lessonTitleOf(lesson, index = 0) {
-  const title = toStringValue(field(lesson, 'title', 'name'));
-  if (title) return title;
+  const title = toStringValue(field(lesson, 'title', 'name')).trim();
   const number = Number(field(lesson, 'index_num', 'indexNum', 'index')) || index + 1;
+  const date = toStringValue(field(lesson, 'date')).slice(5, 10);
+  if (title && !isGenericPeriodTitle(title)) return title;
+  if (date) return `第 ${number} 讲（${date}）`;
   return `第 ${number} 讲`;
+}
+
+const SOURCE_LABELS = Object.freeze({
+  manual: '手动登记',
+  asr: '课堂原话',
+  courses: '学在浙大',
+  local: '本地资料',
+  zhiyun: '智云课堂'
+});
+
+function formatSourceName(source) {
+  const key = String(source || '').trim().toLowerCase();
+  return SOURCE_LABELS[key] || String(source || '').trim();
 }
 
 function lessonNumberOf(lesson, index = 0) {
@@ -209,6 +230,16 @@ export function renderLessonMarkdown(course, lesson, assignments = []) {
     lines.push('');
   }
 
+  const manual = field(notes, 'manual') || {};
+  const manualPages = asArray(field(manual, 'pageNotes', 'page_notes'));
+  const lectureNote = toStringValue(field(manual, 'lectureNote', 'lecture_note'));
+  const tagNames = { key: '重点', exam: '考点', question: '疑问' };
+  const manualPageMap = new Map();
+  for (const note of manualPages) {
+    const p = Number(field(note, 'page')) || 0;
+    if (p > 0) manualPageMap.set(p, note);
+  }
+
   lines.push('## 幻灯片对齐笔记');
   lines.push('');
   if (!slides.length) {
@@ -231,6 +262,15 @@ export function renderLessonMarkdown(course, lesson, assignments = []) {
     const asrExcerpt = toStringValue(field(slide, 'asrExcerpt', 'asr_excerpt'));
     if (asrExcerpt) lines.push(`- **课堂原话摘录**：${asrExcerpt}`);
 
+    const pageManual = page ? manualPageMap.get(page) : null;
+    if (pageManual) {
+      const mText = toStringValue(field(pageManual, 'text'));
+      const mTag = tagNames[toStringValue(field(pageManual, 'tag'))] || '';
+      if (mText || mTag) {
+        lines.push(`- **我的批注**：${mTag ? `[${mTag}] ` : ''}${mText || '已标记'}`);
+      }
+    }
+
     const seconds = Number(field(slide, 'createdSec', 'created_sec', 'startSec', 'start_sec'));
     const endSec = Number(field(slide, 'endSec', 'end_sec'));
     const hasTiming = (Number.isFinite(seconds) && seconds > 0) || (Number.isFinite(endSec) && endSec > 0) || Boolean(replayUrl);
@@ -238,6 +278,24 @@ export function renderLessonMarkdown(course, lesson, assignments = []) {
     if (timestamp) {
       const targetReplayUrl = replayUrl ? replayUrlAt(replayUrl, seconds) : '';
       lines.push(targetReplayUrl ? `- [▶ ${timestamp}](${targetReplayUrl})` : `- ▶ ${timestamp}`);
+    }
+    lines.push('');
+  }
+
+  if (lectureNote || manualPages.length) {
+    lines.push('## 我的批注');
+    lines.push('');
+    if (lectureNote) {
+      lines.push(`- **本讲**：${lectureNote}`);
+    }
+    for (const note of manualPages) {
+      const page = Number(field(note, 'page')) || 0;
+      const text = toStringValue(field(note, 'text'));
+      const tag = tagNames[toStringValue(field(note, 'tag'))] || '';
+      if (text || tag) {
+        const prefix = tag ? `[${tag}] ` : '';
+        lines.push(`- **P.${page || '—'}**：${prefix}${text || '已标记'}`);
+      }
     }
     lines.push('');
   }
@@ -274,28 +332,6 @@ export function renderLessonMarkdown(course, lesson, assignments = []) {
     lines.push('## 考点提示');
     lines.push('');
     lines.push(exam.trim());
-    lines.push('');
-  }
-
-  const manual = field(notes, 'manual') || {};
-  const manualPages = asArray(field(manual, 'pageNotes', 'page_notes'));
-  const lectureNote = toStringValue(field(manual, 'lectureNote', 'lecture_note'));
-  if (lectureNote || manualPages.length) {
-    lines.push('## 我的批注');
-    lines.push('');
-    if (lectureNote) {
-      lines.push(`- **本讲**：${lectureNote}`);
-    }
-    const tagNames = { key: '重点', exam: '考点', question: '疑问' };
-    for (const note of manualPages) {
-      const page = Number(field(note, 'page')) || 0;
-      const text = toStringValue(field(note, 'text'));
-      const tag = tagNames[toStringValue(field(note, 'tag'))] || '';
-      if (text || tag) {
-        const prefix = tag ? `[${tag}] ` : '';
-        lines.push(`- **P.${page || '—'}**：${prefix}${text || '已标记'}`);
-      }
-    }
     lines.push('');
   }
 
@@ -388,7 +424,7 @@ function renderAssignmentChecklist(assignments) {
     if (submit) lines.push(`  - 提交方式：${submit}`);
     const source = toStringValue(field(assignment, 'source'));
     const sourceRef = toStringValue(field(assignment, 'source_ref', 'sourceRef'));
-    if (source || sourceRef) lines.push(`  - 出处：${[source, sourceRef].filter(Boolean).join(' ')}`);
+    if (source || sourceRef) lines.push(`  - 出处：${[formatSourceName(source), sourceRef].filter(Boolean).join(' ')}`);
   }
   lines.push('');
   return lines;

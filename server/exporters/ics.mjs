@@ -206,9 +206,37 @@ function eventLines({ uid, stamp, start, end, allDay, summary, location, descrip
  *   值是该学期第 1 周的周一日期（`YYYY-MM-DD`）。
  * @returns {string} RFC 5545 文本（CRLF + 75 octet 折行）
  */
+const BELL_EVENING_PROFILES = Object.freeze({
+  main: {
+    11: ['18:50', '19:35'],
+    12: ['19:40', '20:25'],
+    13: ['20:30', '21:15'],
+    14: ['21:20', '22:05']
+  },
+  engineer: {
+    11: ['18:00', '18:45'],
+    12: ['18:50', '19:35'],
+    13: ['19:40', '20:25'],
+    14: ['20:30', '21:15']
+  }
+});
+
+const ASSIGNMENT_SOURCE_LABELS = Object.freeze({
+  manual: '手动登记',
+  asr: '课堂原话',
+  courses: '学在浙大',
+  local: '本地资料',
+  zhiyun: '智云课堂'
+});
+
+function formatSourceLabel(source) {
+  const key = String(source || '').trim().toLowerCase();
+  return ASSIGNMENT_SOURCE_LABELS[key] || String(source || '').trim();
+}
+
 export function exportScheduleToIcs(
   db,
-  { courseIds = [], includeAssignments = true, termStartDates = {}, calendarName = '求是学伴课表' } = {}
+  { courseIds = [], includeAssignments = true, termStartDates = {}, calendarName = '求是学伴课表', bellProfile = 'auto' } = {}
 ) {
   if (!db || typeof db.prepare !== 'function') throw new Error('exportScheduleToIcs 需要一个已打开的 SQLite 连接');
 
@@ -343,9 +371,15 @@ export function exportScheduleToIcs(
       if (!slot || typeof slot !== 'object') continue;
       const dayOfWeek = Number(slot.dayOfWeek);
       if (!Number.isFinite(dayOfWeek) || dayOfWeek < 1 || dayOfWeek > 7) continue;
-      const startMinutes = parseTimeOfDay(slot.startTime);
+      const sp = Number(slot.startPeriod ?? slot.start_period);
+      const ep = Number(slot.endPeriod ?? slot.end_period) || sp;
+      const profileTimes =
+        bellProfile === 'main' || bellProfile === 'engineer' ? BELL_EVENING_PROFILES[bellProfile] : null;
+      const resolvedStartStr = profileTimes && profileTimes[sp] ? profileTimes[sp][0] : slot.startTime;
+      const resolvedEndStr = profileTimes && profileTimes[ep] ? profileTimes[ep][1] : slot.endTime;
+      const startMinutes = parseTimeOfDay(resolvedStartStr);
       if (startMinutes === null) continue;
-      const endMinutes = parseTimeOfDay(slot.endTime);
+      const endMinutes = parseTimeOfDay(resolvedEndStr);
       const endResolved = endMinutes !== null && endMinutes > startMinutes ? endMinutes : startMinutes + DEFAULT_LESSON_MINUTES;
       const weeks = parseWeekNumbers(slot.weeks) || Array.from({ length: 16 }, (_, index) => index + 1);
 
@@ -400,7 +434,9 @@ export function exportScheduleToIcs(
         `截止：${dueLabel}`,
         assignment.submit_method ? `提交方式：${assignment.submit_method}` : '',
         assignment.description ? `要求：${assignment.description}` : '',
-        assignment.source ? `来源：${assignment.source}${assignment.source_ref ? ` ${assignment.source_ref}` : ''}` : '',
+        assignment.source
+          ? `来源：${formatSourceLabel(assignment.source)}${assignment.source_ref ? ` ${assignment.source_ref}` : ''}`
+          : '',
         assignment.evidence ? `原文依据：${assignment.evidence}` : '',
         '由求是学伴导出'
       ]
