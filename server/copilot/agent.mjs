@@ -17,6 +17,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { createKnowledgeIndex } from './index-store.mjs';
+import { scanCourseClues } from '../zju/zhiyun-evidence.mjs';
 
 const DEFAULT_MAX_STEPS = 6;
 const DEFAULT_TIMEOUT_MS = 90_000;
@@ -318,12 +319,24 @@ export function createStudyCopilot({
             asrCount: Array.isArray(asr) ? asr.length : 0
           };
         });
+        const rules = parseJsonValue(course.rules_json, {}) || {};
+        const schedule = parseJsonValue(course.schedule_json, []);
         return {
           citationId: `course:${course.id}`,
           id: course.id,
           name: course.name,
           teacher: course.teacher || '',
           semester: course.semester || '',
+          campus: course.campus || '',
+          location: course.location || '',
+          credits: course.credits ?? null,
+          schedule: Array.isArray(schedule) ? schedule : [],
+          rules: {
+            assessment: typeof rules.assessment === 'string' ? rules.assessment : '',
+            submission: typeof rules.submission === 'string' ? rules.submission : '',
+            attendance: typeof rules.attendance === 'string' ? rules.attendance : '',
+            notes: typeof rules.notes === 'string' ? rules.notes : ''
+          },
           lessonCount: Number(lessons?.total) || 0,
           pendingAssignments: Number(pending?.total) || 0,
           recentLessons
@@ -350,6 +363,42 @@ export function createStudyCopilot({
       ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
       ORDER BY CASE WHEN a.due_date = '' THEN 1 ELSE 0 END, a.due_date, a.due_time, a.title`;
     const rows = db.prepare(sql).all(...params);
+    const targetCourseIds = courseId
+      ? [courseId]
+      : scopeCourseIds.length
+        ? scopeCourseIds
+        : db.prepare('SELECT id FROM courses').all().map((r) => r.id);
+    const oralClues = [];
+    for (const cid of targetCourseIds) {
+      if (!inScope(cid, scopeCourseIds)) continue;
+      const courseRow = db.prepare('SELECT * FROM courses WHERE id = ?').get(cid);
+      if (!courseRow) continue;
+      const lessonRows = db.prepare('SELECT * FROM lessons WHERE course_id = ?').all(cid);
+      const clues = scanCourseClues({
+        course: courseRow,
+        lessons: lessonRows,
+        existingAssignments: rows.filter((r) => r.course_id === cid),
+        limit: 6
+      });
+      for (const clue of clues) {
+        if (clue.alreadySaved) continue;
+        oralClues.push({
+          citationId: clue.citationId,
+          courseId: clue.courseId,
+          courseName: clue.courseName,
+          lessonId: clue.lessonId,
+          lessonIndex: clue.lessonIndex,
+          lessonDate: clue.lessonDate,
+          page: clue.page,
+          startSec: clue.startSec,
+          kind: clue.kind,
+          confidence: clue.confidence,
+          deadlineText: clue.deadlineText,
+          suggestedDueDate: clue.suggestedDueDate,
+          quote: clue.quote
+        });
+      }
+    }
     return {
       assignments: rows.map((row) => ({
         citationId: `assignment:${row.id}`,
@@ -368,7 +417,8 @@ export function createStudyCopilot({
         evidence: row.evidence || '',
         completed: Boolean(row.completed),
         submittedRemote: Boolean(row.submitted_remote)
-      }))
+      })),
+      oralClues: oralClues.slice(0, 14)
     };
   }
 

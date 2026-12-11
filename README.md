@@ -7,7 +7,7 @@
 [![Node](https://img.shields.io/badge/node-%E2%89%A522-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Dependencies](https://img.shields.io/badge/npm%20dependencies-0-brightgreen)](package.json)
 [![Storage](https://img.shields.io/badge/data-100%25%20local-5e6ad2)](#隐私与安全)
-[![Tests](https://img.shields.io/badge/tests-195%20passing-brightgreen)](tests)
+[![Tests](https://img.shields.io/badge/tests-198%20passing-brightgreen)](tests)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 </div>
@@ -50,8 +50,8 @@
 - 统一「导出」入口：支持单讲 Markdown 预览与下载（每页附带 `#t=<秒>` 独立回放跳转链接与个人批注汇总），以及 **Obsidian 导出**（仅在主动选择 Obsidian 时填写本机库目录路径，将课程索引、逐讲笔记、个人批注与时间戳写入对应目录）。
 
 **全库检索 & 可选 AI 溯源助教**
-- **零模型全库检索（无需任何 API Key）**：顶栏 **⌘K 全局知识检索** 基于本地 SQLite FTS5 + 中文 bigram 索引，输入 2 字以上毫秒级命中课堂原始转写（ASR）、个人批注、作业与本地 PDF/PPTX/MD 提取的文本内容，摘要居中高亮命中词，点击直达对应 PPT 页码与时间戳（注：智云课堂采集的 PPT 为原图截图，暂不含图片内文字 OCR）；
-- **可选 AI 助教问答**：未配置外部模型时默认隐藏侧栏 AI 入口，保持界面极简；在「设置」中配置模型后自动启用，支持限定课程与知识源范围的 SSE 流式问答、引用核验与右侧原文溯源抽屉；
+- **作业识别与课堂要求闭环**：课程详情页与讲次工作台集成「作业与课堂识别」——零模型自动从智云/本地 ASR 筛出老师口头布置的作业、截止时间、汇报与考核占比线索（过滤行业术语噪音），支持一键「定位原话」「＋ 转为 DDL」入日历或「＋ 记入考核」；配置模型后还支持一键「AI 精提作业与考核」结构化核对入库；
+- **全库检索 & 课程联动 AI 助教**：顶栏 **⌘K** 支持零模型毫秒级检索转写、批注与文本课件；每门课程与讲次工作台均内置「问 AI 这门课 / 本讲」直达入口，进入 AI 助教后自动限定当前课程上下文、读取课程教务备注与口头作业线索，并在未配模型时无缝退化为零模型限定范围直搜；
 - 支持导出课程、课次、批注与作业结构化文本归档（JSON，不含原始附件文件、截图与账号密钥）。
 
 **体验**

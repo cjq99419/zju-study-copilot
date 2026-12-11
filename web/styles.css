@@ -5052,3 +5052,202 @@ body.is-onboarding .workspace:has(.tlt-onboard.is-confirm) {
   color: var(--amber);
   flex: 0 0 auto;
 }
+
+/* Course Homework, Auto-Detected Oral Clues & Course-Scoped Copilot */
+.course-hw-section {
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-bottom: 18px;
+}
+.course-hw-section-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.course-hw-section-head h2 {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  margin: 0 0 3px;
+}
+.course-hw-section-head p {
+  font-size: 12.5px;
+  color: var(--ink-muted);
+  margin: 0;
+}
+.course-hw-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.course-hw-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+}
+.course-hw-row.is-done {
+  opacity: 0.62;
+}
+.course-hw-row.is-done .course-hw-title-row b {
+  text-decoration: line-through;
+}
+.course-hw-main {
+  flex: 1;
+  min-width: 0;
+}
+.course-hw-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 13.5px;
+  color: var(--ink-primary);
+}
+.course-hw-desc {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+  line-height: 1.5;
+}
+.course-hw-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.course-hw-empty {
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  font-size: 12.5px;
+  color: var(--ink-muted);
+  line-height: 1.55;
+}
+.course-clues-wrap {
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.course-clues-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.course-clues-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+.course-clues-title > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.pill-tabs-xs .pill-tab {
+  padding: 3px 9px;
+  font-size: 12px;
+}
+.course-clues-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.clue-row {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.clue-row-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.clue-loc {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+.clue-row-actions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.clue-quote {
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+  line-height: 1.55;
+}
+.studio-clues-bar {
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  border-color: var(--amber-border);
+  background: var(--amber-soft);
+}
+.studio-clues-bar > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  font-size: 12.5px;
+  color: var(--ink-primary);
+  list-style: none;
+}
+.studio-clues-bar > summary::-webkit-details-marker {
+  display: none;
+}
+.studio-clues-bar > summary svg {
+  color: var(--amber);
+  flex-shrink: 0;
+}
+.copilot-course-banner {
+  padding: 12px 16px;
+  margin-bottom: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  background: var(--bg-subtle);
+}
+.copilot-course-banner-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.copilot-course-banner-left b {
+  display: block;
+  font-size: 13.5px;
+  color: var(--ink-primary);
+}
+.copilot-course-banner-left small {
+  display: block;
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+.copilot-quick-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}

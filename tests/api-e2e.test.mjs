@@ -142,6 +142,38 @@ function makeLlmFetch() {
         usage: { prompt_tokens: 80, completion_tokens: 120 }
       });
     }
+    if (prompt.includes('extractedAssignments') && prompt.includes('assessmentSummary')) {
+      return jsonResponse({
+        id: 'chatcmpl-scan-hw',
+        object: 'chat.completion',
+        choices: [
+          {
+            index: 0,
+            message: {
+              role: 'assistant',
+              content: JSON.stringify({
+                extractedAssignments: [
+                  {
+                    title: '第 1 讲平时作业',
+                    description: '按老师要求完成并提交至课程群',
+                    dueDate: '2026-10-25',
+                    dueTime: '23:59',
+                    dueText: '下周日25号前',
+                    submitMethod: '课程群',
+                    lessonId: 'sys-scan-1',
+                    sourceRef: '第1讲 P.15 · 42:00',
+                    evidence: '平时作业下周日25号前提交到课程群'
+                  }
+                ],
+                assessmentSummary: '期末考试闭卷占 60%，平时作业计入平时成绩。'
+              })
+            },
+            finish_reason: 'stop'
+          }
+        ],
+        usage: { prompt_tokens: 60, completion_tokens: 100 }
+      });
+    }
     if (prompt.includes('素材开始') || prompt.includes('笔记风格')) {
       return jsonResponse({
         id: 'chatcmpl-align',
@@ -2117,5 +2149,133 @@ describe('ZJU Study Copilot HTTP + SSE API', () => {
     const md = mdRes.json.markdown;
     assert.ok(md.includes('- **我的批注**：[考点] 注意应收款未实际发生不算现金流'));
     assert.ok(md.indexOf('## 我的批注') < md.indexOf('## 课堂原始转写（ASR）'));
+  });
+
+  test('课程详情与 scan-assignments 零模型精准识别口头作业与日期并过滤行业噪音', async () => {
+    const cRes = await ctx.request('/api/courses', { method: 'POST', body: { name: '工程经济学识别测试' } });
+    const cid = cRes.json.course.id;
+    ctx.api.db.prepare(
+      `INSERT INTO lessons (id, course_id, index_num, title, date, slides_json, asr_json, evidence_status, ppt_status, asr_status, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      'econ-scan-1',
+      cid,
+      3,
+      '第2-5节',
+      '2026-11-28',
+      JSON.stringify([
+        { page: 1, title: '课程要求', createdSec: 0, endSec: 600 },
+        { page: 2, title: '行业案例', createdSec: 600, endSec: 1200 }
+      ]),
+      JSON.stringify([
+        { startSec: 430, endSec: 445, text: '大作业文字报告占30%，汇报占20%，请大家1月5号前在学在浙大提交。' },
+        { startSec: 700, endSec: 715, text: '二十大报告指出一线作业和标准化作业不能只看研究范围，这里暂时不考虑税收。' }
+      ]),
+      'ready',
+      'ready',
+      'ready',
+      '2026-11-28T10:00:00Z'
+    );
+
+    const detail = await ctx.request(`/api/courses/${encodeURIComponent(cid)}`);
+    assert.equal(detail.status, 200);
+    assert.ok(Array.isArray(detail.json.detectedClues));
+    assert.equal(detail.json.detectedClues.length, 1, '应精准命中口头作业并过滤掉二十大报告/一线作业/不考虑/研究范围噪音');
+    const clue = detail.json.detectedClues[0];
+    assert.equal(clue.kind, '作业');
+    assert.equal(clue.page, 1);
+    assert.equal(clue.suggestedDueDate, '2027-01-05');
+    assert.equal(clue.alreadySaved, false);
+
+    // 转为 DDL 保存后，再次查详情自动标记 alreadySaved = true
+    const createHw = await ctx.request('/api/assignments', {
+      method: 'POST',
+      body: {
+        courseId: cid,
+        lessonId: 'econ-scan-1',
+        title: clue.suggestedTitle,
+        description: clue.quote,
+        dueDate: clue.suggestedDueDate,
+        source: 'asr',
+        sourceRef: clue.citationId,
+        evidence: clue.quote
+      }
+    });
+    assert.equal(createHw.status, 200);
+    const detailAfter = await ctx.request(`/api/courses/${encodeURIComponent(cid)}`);
+    assert.equal(detailAfter.json.detectedClues[0].alreadySaved, true);
+  });
+
+  test('POST /api/courses/:id/scan-assignments 支持 AI 精提结构化作业与考核总结', async () => {
+    const cRes = await ctx.request('/api/courses', {
+      method: 'POST',
+      body: { name: '系统工程 AI 精提测试' }
+    });
+    const cid = cRes.json.course.id;
+    ctx.api.db.prepare(
+      `INSERT INTO lessons (id, course_id, index_num, title, date, slides_json, asr_json, evidence_status, ppt_status, asr_status, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      'sys-scan-1',
+      cid,
+      1,
+      '第 1 讲',
+      '2026-10-17',
+      JSON.stringify([{ page: 15, title: '作业说明', createdSec: 2500, endSec: 2600 }]),
+      JSON.stringify([
+        { startSec: 2520, endSec: 2535, text: '平时作业下周日25号前提交到课程群，期末考试闭卷占60%。' }
+      ]),
+      'ready',
+      'ready',
+      'ready',
+      '2026-10-17T10:00:00Z'
+    );
+
+    const modelRes = await ctx.request('/api/models', {
+      method: 'POST',
+      body: {
+        id: 'mock-scan-model',
+        name: 'Mock Scanner',
+        protocol: 'openai',
+        baseUrl: 'https://mock.llm.local/v1',
+        apiKey: 'sk-mock-scan',
+        model: 'mock-scan-v1'
+      }
+    });
+    assert.equal(modelRes.status, 200);
+    await ctx.request('/api/models/bindings', {
+      method: 'PUT',
+      body: { copilot: 'mock-scan-model' }
+    });
+
+    const aiRes = await ctx.request(`/api/courses/${encodeURIComponent(cid)}/scan-assignments`, {
+      method: 'POST',
+      body: { useAi: true }
+    });
+    assert.equal(aiRes.status, 200);
+    assert.equal(aiRes.json.mode, 'ai');
+    assert.equal(aiRes.json.extractedAssignments.length, 1);
+    assert.equal(aiRes.json.extractedAssignments[0].dueDate, '2026-10-25');
+    assert.ok(aiRes.json.assessmentSummary.includes('闭卷占 60%'));
+  });
+
+  test('GET /api/lessons/:id 直接返回本讲 detectedClues 供工作台展示', async () => {
+    const cRes = await ctx.request('/api/courses', { method: 'POST', body: { name: '工作台线索验证课' } });
+    const cid = cRes.json.course.id;
+    const up = await ctx.request(`/api/courses/${encodeURIComponent(cid)}/materials`, {
+      method: 'POST',
+      body: {
+        lessonTitle: '第 1 讲 课程导论',
+        lessonDate: '2026-10-18',
+        name: 'intro.srt',
+        textContent: '1\n00:05:10,000 --> 00:05:22,000\n本课程平时作业占40%，第一次作业请在10月25号前提交。'
+      }
+    });
+    assert.equal(up.status, 200);
+    const lid = up.json.lesson.id;
+    const lessonRes = await ctx.request(`/api/lessons/${encodeURIComponent(lid)}`);
+    assert.equal(lessonRes.status, 200);
+    assert.ok(Array.isArray(lessonRes.json.detectedClues));
+    assert.ok(lessonRes.json.detectedClues.some((c) => c.kind === '作业' && c.suggestedDueDate === '2026-10-25'));
   });
 });

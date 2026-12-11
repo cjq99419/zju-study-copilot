@@ -29,6 +29,8 @@ import { createTimetableImporter } from './zju/timetable-import.mjs';
 import { createZhiyunBindingService } from './zju/zhiyun-binding.mjs';
 import { createZhiyunCollector } from './zju/zhiyun-collector.mjs';
 import { createZhiyunAutoSync } from './zju/zhiyun-auto-sync.mjs';
+import { scanCourseClues } from './zju/zhiyun-evidence.mjs';
+import { chatCompletion } from './llm/client.mjs';
 import { createLlmStore } from './llm/config.mjs';
 import { testModelConnection } from './llm/client.mjs';
 import { reconcileSchedulesFromRemarks } from './llm/schedule-reconciler.mjs';
@@ -1206,7 +1208,143 @@ export function createAppApi({
       course: courseWithCounts(course),
       lessons: lessons.map(mapLesson),
       assignments: assignments.map(mapAssignment),
-      materials: materials.map(mapMaterial)
+      materials: materials.map(mapMaterial),
+      detectedClues: scanCourseClues({
+        course,
+        lessons,
+        existingAssignments: assignments,
+        limit: 20
+      })
+    });
+  });
+
+  route('POST', /^\/api\/courses\/([^/]+)\/scan-assignments$/, async ({ req, res, params }) => {
+    const course = requireCourse(decodeSegment(params[0]));
+    const body = await readJson(req);
+    const useAi = Boolean(body?.useAi);
+    const lessons = visibleLessons(course.id);
+    const assignments = db
+      .prepare('SELECT * FROM assignments WHERE course_id = ?')
+      .all(course.id);
+    const clues = scanCourseClues({
+      course,
+      lessons,
+      existingAssignments: assignments,
+      limit: 24
+    });
+
+    if (!useAi) {
+      sendJson(res, 200, {
+        ok: true,
+        mode: 'rules',
+        clues,
+        extractedAssignments: [],
+        assessmentSummary: ''
+      });
+      return;
+    }
+
+    const model =
+      llmStore.resolveForRole('copilot') ||
+      llmStore.resolveForRole('align') ||
+      llmStore.resolveForRole('timetable');
+    if (!model) {
+      throw httpError('尚未配置模型，请先在「设置 → 课表模型」配置后再使用 AI 精提作业与考核。', 400);
+    }
+
+    const rulesObj = parseJson(course.rules_json, {}) || {};
+    const courseRemark = text(rulesObj.notes || rulesObj.assessment || '');
+    const lessonById = new Map(lessons.map((l) => [l.id, l]));
+    const evidenceLines = clues.slice(0, 16).map((clue, idx) => {
+      const lesson = lessonById.get(clue.lessonId);
+      const asr = lesson ? parseJson(lesson.asr_json, []) : [];
+      let contextQuote = clue.quote;
+      if (Array.isArray(asr) && asr.length) {
+        const hitIdx = asr.findIndex((seg) => Math.abs((Number(seg.startSec) || 0) - clue.startSec) <= 2);
+        if (hitIdx >= 0) {
+          contextQuote = asr
+            .slice(Math.max(0, hitIdx - 2), Math.min(asr.length, hitIdx + 4))
+            .map((seg) => text(seg.text))
+            .filter(Boolean)
+            .join(' ');
+        }
+      }
+      const sec = Math.max(0, Math.round(Number(clue.startSec) || 0));
+      const mm = String(Math.floor(sec / 60)).padStart(2, '0');
+      const ss = String(sec % 60).padStart(2, '0');
+      return `${idx + 1}. [lessonId=${clue.lessonId} 第${clue.lessonIndex || 1}讲 ${clue.lessonDate || ''} P.${clue.page || '?'} ${mm}:${ss}] (${clue.kind}) ${contextQuote.slice(0, 320)}`;
+    });
+
+    if (!evidenceLines.length && !courseRemark) {
+      sendJson(res, 200, {
+        ok: true,
+        mode: 'ai',
+        modelUsed: model.model || model.name || '',
+        clues: [],
+        extractedAssignments: [],
+        assessmentSummary: '',
+        message: '本课程暂无可供分析的课堂转写或教务备注。'
+      });
+      return;
+    }
+
+    const prompt = [
+      `课程：${course.name}（教师：${course.teacher || '未知'}，学期：${course.semester || '未知'}）`,
+      courseRemark ? `教务备注/课程规则：${courseRemark}` : '',
+      '以下是从本课智云/本地课堂原始语音转写（ASR）中筛出的疑似作业、汇报与考核原话片段：',
+      evidenceLines.join('\n') || '（无课堂原话片段）',
+      '',
+      '请严格依据以上原文，过滤掉非本课作业的行业案例或闲聊，只提取真实有效的【课程作业/报告/汇报任务】与【考核方式说明】，输出纯 JSON 对象（不要 markdown 代码块）：',
+      '{"extractedAssignments":[{"title":"简洁作业标题","description":"保留老师原文要求与字数/比例/格式限制","dueDate":"YYYY-MM-DD或空字符串","dueTime":"HH:MM或空字符串","dueText":"原文截止时间表述","submitMethod":"提交方式或空字符串","lessonId":"对应lessonId或空字符串","sourceRef":"如 第3讲 P.1 · 07:13","evidence":"支撑原话摘录"}],"assessmentSummary":"1-3句课程考核方式与评分占比总结（无证据则留空）"}'
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const reply = await chatCompletion(model, {
+      messages: [
+        {
+          role: 'system',
+          content:
+            '你是严谨的大学课程作业与考核提取助手。严禁编造日期、比例或不存在的作业；只从给定原话中提取真实作业与考核规则，输出单个合法 JSON 对象。'
+        },
+        { role: 'user', content: prompt }
+      ],
+      temperature: 0.1,
+      maxTokens: 1600,
+      fetchImpl
+    });
+
+    let parsed = {};
+    const rawText = text(reply?.content || '');
+    const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+    if (jsonMatch) {
+      try {
+        parsed = JSON.parse(jsonMatch[0]) || {};
+      } catch {
+        parsed = {};
+      }
+    }
+    const extractedAssignments = (Array.isArray(parsed.extractedAssignments) ? parsed.extractedAssignments : [])
+      .filter((item) => item && text(item.title))
+      .map((item) => ({
+        title: text(item.title),
+        description: text(item.description),
+        dueDate: /^\d{4}-\d{2}-\d{2}$/.test(text(item.dueDate)) ? text(item.dueDate) : '',
+        dueTime: /^\d{1,2}:\d{2}$/.test(text(item.dueTime)) ? text(item.dueTime) : '',
+        dueText: text(item.dueText),
+        submitMethod: text(item.submitMethod),
+        lessonId: lessonById.has(text(item.lessonId)) ? text(item.lessonId) : '',
+        sourceRef: text(item.sourceRef),
+        evidence: text(item.evidence)
+      }));
+
+    sendJson(res, 200, {
+      ok: true,
+      mode: 'ai',
+      modelUsed: model.model || model.name || '',
+      clues,
+      extractedAssignments,
+      assessmentSummary: text(parsed.assessmentSummary)
     });
   });
 
@@ -1613,7 +1751,13 @@ export function createAppApi({
       lesson: mapLesson(lesson),
       course: mapCourse(course),
       assignments: assignments.map(mapAssignment),
-      materials: materials.map(mapMaterial)
+      materials: materials.map(mapMaterial),
+      detectedClues: scanCourseClues({
+        course,
+        lessons: [lesson],
+        existingAssignments: assignments,
+        limit: 10
+      })
     });
   });
 

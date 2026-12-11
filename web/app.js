@@ -58,6 +58,9 @@
     skipOnboardingManual: false,
     lessonFilter: "all",
     ddlFilter: "todo",
+    courseClueFilter: "all",
+    dismissedClueIds: new Set(),
+    aiScanModal: null,
     openSlideNotes: new Set(),
     slideOnlyTagged: false,
     highlightAsrSec: null,
@@ -844,14 +847,11 @@
     const footNav = document.getElementById("sidebar-foot-nav");
     if (footNav) {
       const hasAiModel = Boolean(activeCopilotModel());
-      footNav.innerHTML = `${
-        hasAiModel
-          ? `<button type="button" class="nav-item ${state.view === "copilot" ? "is-active" : ""}" data-nav="copilot" title="AI 溯源问答">
+      footNav.innerHTML = `<button type="button" class="nav-item ${state.view === "copilot" ? "is-active" : ""}" data-nav="copilot" title="AI 助教与全库检索">
         <span class="nav-icon">${ICONS.sparkles}</span>
         <span class="nav-label">AI 助教</span>
-      </button>`
-          : ""
-      }
+        ${hasAiModel ? '<span class="nav-badge">AI</span>' : ""}
+      </button>
       <button type="button" class="nav-item ${state.view === "settings" ? "is-active" : ""}" data-nav="settings" title="设置">
         <span class="nav-icon">${ICONS.settings}</span>
         <span class="nav-label">设置</span>
@@ -953,7 +953,7 @@
     const items = [
       { id: "nav-timetable", group: "跳转", label: "我的课表", hint: "课表与待办 DDL", icon: "calendar", action: { nav: "timetable" } },
       { id: "nav-courses", group: "跳转", label: "课程资料", hint: "课程与课件", icon: "book", action: { nav: "courses" } },
-      ...(hasAiModel ? [{ id: "nav-copilot", group: "跳转", label: "AI 助教", hint: "可溯源问答", icon: "sparkles", action: { nav: "copilot" } }] : []),
+      { id: "nav-copilot", group: "跳转", label: "AI 助教", hint: hasAiModel ? "可溯源问答" : "零模型检索 / 配置 AI", icon: "sparkles", action: { nav: "copilot" } },
       { id: "nav-settings", group: "跳转", label: "设置", hint: "账号 / 模型", icon: "settings", action: { action: "settings" } }
     ];
     for (const course of state.courses) {
@@ -1646,7 +1646,8 @@
       course: data.course || courseById(courseId) || { id: courseId, name: "" },
       lessons: asArray(data.lessons),
       assignments: asArray(data.assignments),
-      materials: asArray(data.materials)
+      materials: asArray(data.materials),
+      detectedClues: asArray(data.detectedClues)
     };
     state.details.set(courseId, detail);
     return detail;
@@ -3216,6 +3217,119 @@
         </section>`
       : "";
 
+    const detectedCluesAll = asArray(detail && detail.detectedClues).filter(
+      (clue) => clue && !clue.alreadySaved && !state.dismissedClueIds.has(clue.id)
+    );
+    const clueFilter = state.courseClueFilter || "all";
+    const visibleClues = detectedCluesAll.filter((clue) => {
+      if (clueFilter === "hw") return clue.kind === "作业" || clue.kind === "展示";
+      if (clueFilter === "exam") return clue.kind === "考试" || clue.kind === "课程安排";
+      return true;
+    });
+    const hwClueCount = detectedCluesAll.filter((c) => c.kind === "作业" || c.kind === "展示").length;
+    const examClueCount = detectedCluesAll.filter((c) => c.kind === "考试" || c.kind === "课程安排").length;
+    const pendingHwCount = courseAssignments.filter((a) => !a.completed).length;
+
+    const courseAssignmentsHtml = courseAssignments.length
+      ? `<div class="course-hw-list">${courseAssignments
+          .map((hw) => {
+            const done = Boolean(hw.completed);
+            const dueDate = String(pick(hw, "dueDate", "due_date") || "").slice(0, 10);
+            const dueTime = String(pick(hw, "dueTime", "due_time") || "").slice(0, 5);
+            const dueText = String(pick(hw, "dueText", "due_text") || "").trim();
+            const dueLabel = dueDate ? `${dueDate.slice(5)}${dueTime ? ` ${dueTime}` : ""}` : dueText || "无截止日";
+            const srcRef = String(pick(hw, "sourceRef", "source_ref") || "").trim();
+            const submitMethod = String(pick(hw, "submitMethod", "submit_method") || "").trim();
+            const hwLessonId = pick(hw, "lessonId", "lesson_id");
+            return `<div class="course-hw-row ${done ? "is-done" : ""}">
+              <button type="button" class="ddl-check ${done ? "is-checked" : ""}" data-toggle-hw="${esc(hw.id)}" aria-label="${done ? "标记未完成" : "标记已完成"}">${done ? ICONS.check : ""}</button>
+              <div class="course-hw-main">
+                <div class="course-hw-title-row">
+                  <b>${esc(hw.title || "未命名作业")}</b>
+                  <span class="badge ${done ? "badge-neutral" : dueDate ? "badge-amber" : "badge-neutral"} mono">${esc(dueLabel)}</span>
+                  ${submitMethod ? `<span class="badge badge-neutral">${esc(submitMethod)}</span>` : ""}
+                  ${srcRef ? `<span class="badge badge-blue mono">${esc(srcRef)}</span>` : ""}
+                </div>
+                ${hw.description ? `<p class="course-hw-desc">${esc(String(hw.description).slice(0, 160))}</p>` : ""}
+              </div>
+              <div class="course-hw-actions">
+                ${hwLessonId ? `<button type="button" class="btn btn-ghost btn-xs" data-open-studio="${esc(course.id)}|${esc(hwLessonId)}">看讲次</button>` : ""}
+                <button type="button" class="btn btn-ghost btn-xs" data-edit-hw="${esc(hw.id)}">编辑</button>
+                <button type="button" class="icon-btn" data-delete-hw="${esc(hw.id)}" title="删除作业" aria-label="删除作业">${ICONS.trash}</button>
+              </div>
+            </div>`;
+          })
+          .join("")}</div>`
+      : `<div class="course-hw-empty">还没有已登记的作业 DDL。可点右上角「添加作业」，或直接把下方课堂原话识别到的作业线索一键转为 DDL。</div>`;
+
+    const cluesListHtml = detectedCluesAll.length
+      ? `<div class="course-clues-wrap">
+          <div class="course-clues-head">
+            <div class="course-clues-title">
+              <span>${ICONS.mic} 课堂转写自动识别线索（零模型）</span>
+              <div class="pill-tabs pill-tabs-xs">
+                <button type="button" class="pill-tab ${clueFilter === "all" ? "is-active" : ""}" data-clue-filter="all">全部 ${detectedCluesAll.length}</button>
+                <button type="button" class="pill-tab ${clueFilter === "hw" ? "is-active" : ""}" data-clue-filter="hw">作业/汇报 ${hwClueCount}</button>
+                <button type="button" class="pill-tab ${clueFilter === "exam" ? "is-active" : ""}" data-clue-filter="exam">考核/安排 ${examClueCount}</button>
+              </div>
+            </div>
+          </div>
+          ${
+            visibleClues.length
+              ? `<div class="course-clues-list">${visibleClues
+                  .slice(0, 8)
+                  .map((clue) => {
+                    const kindCls =
+                      clue.kind === "作业"
+                        ? "badge-amber"
+                        : clue.kind === "考试"
+                          ? "badge-violet"
+                          : clue.kind === "展示"
+                            ? "badge-blue"
+                            : "badge-neutral";
+                    const locText = `${clue.lessonIndex ? `第 ${clue.lessonIndex} 讲` : "课次"}${clue.page ? ` P.${clue.page}` : ""} · ${fmtDuration(clue.startSec)}`;
+                    const ddlText = clue.suggestedDueDate || clue.deadlineText || "";
+                    return `<div class="clue-row">
+                      <div class="clue-row-top">
+                        <span class="badge ${kindCls}">${esc(clue.kind || "线索")}</span>
+                        <span class="clue-loc mono">${esc(locText)}</span>
+                        ${ddlText ? `<span class="badge badge-rose mono">提及时间：${esc(ddlText)}</span>` : ""}
+                        <span class="clue-row-actions">
+                          <button type="button" class="btn btn-ghost btn-xs" data-clue-jump="${esc(course.id)}|${esc(clue.lessonId)}|${esc(clue.page || "")}|${esc(clue.startSec || 0)}">定位原话</button>
+                          ${
+                            clue.kind === "考试"
+                              ? `<button type="button" class="btn btn-secondary btn-xs" data-clue-to-rule="${esc(course.id)}|${esc(clue.id)}">＋ 记入考核</button>`
+                              : `<button type="button" class="btn btn-secondary btn-xs" data-clue-to-hw="${esc(course.id)}|${esc(clue.id)}">＋ 转为 DDL</button>`
+                          }
+                          <button type="button" class="icon-btn" data-clue-dismiss="${esc(clue.id)}" title="忽略这条线索" aria-label="忽略">✕</button>
+                        </span>
+                      </div>
+                      <div class="clue-quote">${esc(clue.quote)}</div>
+                    </div>`;
+                  })
+                  .join("")}</div>`
+              : `<div class="course-hw-empty">当前分类下暂无未处理线索。</div>`
+          }
+        </div>`
+      : lessons.some((l) => asArray(pick(l, "asr")).length > 0)
+        ? `<div class="course-hw-empty" style="margin-top:8px">当前已采转写中未发现明显的口头作业/考核线索；如有配置模型，也可点右上角「AI 精提作业与考核」深度梳理。</div>`
+        : "";
+
+    const assignmentsSection = `<section class="card course-hw-section" aria-label="本课作业与课堂识别">
+      <div class="course-hw-section-head">
+        <div>
+          <h2>作业与课堂识别</h2>
+          <p>待办 ${pendingHwCount} 项${detectedCluesAll.length ? ` · 从课堂原话自动识别 ${detectedCluesAll.length} 条线索` : " · 智云或本地字幕入库后会自动识别老师口头作业与考核要求"}</p>
+        </div>
+        <div class="toolbar-group">
+          <button type="button" class="btn btn-secondary btn-xs" data-add-hw="${esc(course.id)}">＋ 添加作业</button>
+          <button type="button" class="btn btn-primary btn-xs" data-ai-scan-course="${esc(course.id)}">${ICONS.sparkles} AI 精提作业与考核</button>
+        </div>
+      </div>
+      ${courseAssignmentsHtml}
+      ${cluesListHtml}
+    </section>`;
+
     return `
       <div class="card course-hero" style="--course-color:${esc(course.color || "#1D4ED8")}">
         <div class="course-hero-top">
@@ -3225,6 +3339,7 @@
             ${course.semester ? `<span class="badge badge-blue">${esc(course.semester)}</span>` : ""}
           </div>
           <div class="toolbar-group">
+            <button type="button" class="btn btn-primary btn-sm" data-ask-course-ai="${esc(course.id)}">${ICONS.sparkles} 问 AI 这门课</button>
             <button type="button" class="btn btn-secondary btn-sm" data-open-upload data-course="${esc(course.id)}">${ICONS.upload} 上传本地资料</button>
             <button type="button" class="btn btn-secondary btn-sm" data-course-edit="${esc(course.id)}">编辑课程</button>
           </div>
@@ -3261,6 +3376,8 @@
       </div>
 
       ${canCollectZhiyun ? renderZhiyunPanel(course) : ""}
+
+      ${assignmentsSection}
 
       <div class="course-section-heading course-section-heading-with-filter">
         <div class="course-section-heading-main">
@@ -4042,6 +4159,7 @@
         </div>
         <div class="studio-toolbar-right">
           ${replayUrl ? `<a class="btn btn-secondary btn-sm" href="${esc(replayUrl)}" target="_blank" rel="noreferrer noopener">${ICONS.play} 智云回放</a>` : ""}
+          <button type="button" class="btn btn-secondary btn-sm" data-ask-lesson-ai="${esc(course.id || state.activeCourseId)}|${esc(lesson.id)}">${ICONS.sparkles} 问 AI 本讲</button>
           <button type="button" class="btn btn-secondary btn-sm" data-zy-search>${ICONS.search} 检索本课</button>
           <button type="button" class="btn btn-secondary btn-sm" data-open-lesson-export="${esc(course.id || state.activeCourseId)}|${esc(lesson.id)}">${ICONS.download} 导出</button>
         </div>
@@ -4062,6 +4180,32 @@
         }
         ${replayUrl ? `<span>含智云回放链接（需浏览器登录浙大通行证）</span>` : studioAudioSrc ? `<span>支持页内时间点播放</span>` : ""}
       </div>
+      ${(() => {
+        const lessonClues = asArray(state.lessonData && state.lessonData.detectedClues).filter(
+          (c) => c && !c.alreadySaved && !state.dismissedClueIds.has(c.id)
+        );
+        if (!lessonClues.length) return "";
+        return `<details class="card studio-clues-bar">
+          <summary>${ICONS.alert}<span>本讲转写识别到 <b>${lessonClues.length}</b> 条作业 / 考核线索（点击展开核对或一键转为 DDL）</span></summary>
+          <div class="course-clues-list" style="margin-top:10px">${lessonClues
+            .slice(0, 6)
+            .map(
+              (clue) => `<div class="clue-row">
+                <div class="clue-row-top">
+                  <span class="badge ${clue.kind === "作业" ? "badge-amber" : clue.kind === "考试" ? "badge-violet" : "badge-blue"}">${esc(clue.kind || "线索")}</span>
+                  <span class="clue-loc mono">${clue.page ? `P.${clue.page} · ` : ""}${fmtDuration(clue.startSec)}</span>
+                  ${clue.suggestedDueDate || clue.deadlineText ? `<span class="badge badge-rose mono">${esc(clue.suggestedDueDate || clue.deadlineText)}</span>` : ""}
+                  <span class="clue-row-actions">
+                    <button type="button" class="btn btn-ghost btn-xs" data-clue-jump="${esc(course.id || state.activeCourseId)}|${esc(lesson.id)}|${esc(clue.page || "")}|${esc(clue.startSec || 0)}">定位</button>
+                    <button type="button" class="btn btn-secondary btn-xs" data-clue-to-hw="${esc(course.id || state.activeCourseId)}|${esc(clue.id)}">＋ 转为 DDL</button>
+                  </span>
+                </div>
+                <div class="clue-quote">${esc(clue.quote)}</div>
+              </div>`
+            )
+            .join("")}</div>
+        </details>`;
+      })()}
       ${
         studioAudioSrc
           ? `<div class="card studio-audio-bar">
@@ -4235,9 +4379,14 @@
 
     const searchBlock = `<form id="copilot-search-form" class="card copilot-composer">
       ${ICONS.search}
-      <input type="text" id="copilot-search-input" class="input" placeholder="无需模型，毫秒级检索全库 PPT、老师原话、批注与作业…" value="${esc(state.copilotSearch.query)}" autocomplete="off" />
+      <input type="text" id="copilot-search-input" class="input" placeholder="无需模型，毫秒级检索课堂原话、批注、作业与文本课件…" value="${esc(state.copilotSearch.query)}" autocomplete="off" />
       <button type="submit" class="btn btn-primary btn-sm" ${state.copilotSearch.loading ? "disabled" : ""}>${state.copilotSearch.loading ? "检索中…" : "检索"}</button>
     </form>
+    <div class="copilot-quick-chips">
+      ${["作业", "期末", "大作业", "提交", "报告", "考试"]
+        .map((kw) => `<button type="button" class="pill-tab" data-copilot-quick-search="${esc(kw)}">${esc(kw)}</button>`)
+        .join("")}
+    </div>
     ${
       !model
         ? `<details class="copilot-filter-details">
@@ -4303,6 +4452,52 @@
       }
     </div>`;
 
+    const singleCourseId = selectedCourses.size === 1 ? [...selectedCourses][0] : "";
+    const scopedCourse = singleCourseId ? courseById(singleCourseId) : null;
+    const dynamicPromptCards = scopedCourse
+      ? [
+          {
+            id: "course-hw",
+            title: `汇总《${scopedCourse.name}》全部作业与 DDL`,
+            desc: "结合已登记作业与课堂口头原话线索，列出要求、截止时间与出处。",
+            query: `请汇总《${scopedCourse.name}》这门课所有的作业、大作业和汇报要求，包括老师在课堂上口头提到的截止时间、提交方式与原文出处。`
+          },
+          {
+            id: "course-exam",
+            title: `梳理《${scopedCourse.name}》考核与考试范围`,
+            desc: "整合教务备注与课堂原话中的平时/期末占比、开闭卷与必考重点。",
+            query: `请梳理《${scopedCourse.name}》的考核方式、平时成绩与期末成绩占比、考试形式和老师强调的重点范围，并给出原文引用。`
+          },
+          {
+            id: "course-review",
+            title: `整理《${scopedCourse.name}》最近一讲复习提纲`,
+            desc: "从最近讲次的 PPT 与 ASR 转写中提炼核心脉络与易错点。",
+            query: `把《${scopedCourse.name}》最近一讲的课件与课堂转写整理成复习提纲，标出重点与易错点，并附带引用。`
+          },
+          {
+            id: "course-quiz",
+            title: `按《${scopedCourse.name}》内容出 5 道自测题`,
+            desc: "每道题与解析均锚定回本课真实课件页或课堂原话。",
+            query: `根据《${scopedCourse.name}》的课程资料和课堂原话，出 5 道高质量自测题并给出解析与原文出处。`
+          }
+        ]
+      : PROMPT_CARDS;
+    const courseContextBanner = scopedCourse
+      ? `<div class="card copilot-course-banner">
+          <div class="copilot-course-banner-left">
+            <span class="shortcut-dot" style="background:${esc(scopedCourse.color || "#1D4ED8")};margin-top:0"></span>
+            <div>
+              <b>当前聚焦课程：${esc(scopedCourse.name)}</b>
+              <small>${esc([scopedCourse.teacher, scopedCourse.semester].filter(Boolean).join(" · ") || "已限定问答与检索只查本课资料")}</small>
+            </div>
+          </div>
+          <div class="toolbar-group">
+            <button type="button" class="btn btn-secondary btn-xs" data-open-course="${esc(scopedCourse.id)}">${ICONS.arrowLeft} 回到课程详情</button>
+            <button type="button" class="btn btn-ghost btn-xs" data-copilot-all>切回全部课程</button>
+          </div>
+        </div>`
+      : "";
+
     if (!model && mode === "search") {
       return `
         <div class="page-header">
@@ -4314,6 +4509,7 @@
             <button type="button" class="btn btn-secondary btn-sm" data-model-setup>${ICONS.sparkles} 配置模型启用 AI 问答</button>
           </div>
         </div>
+        ${courseContextBanner}
         <div class="copilot-simple-wrap">${searchBlock}</div>`;
     }
 
@@ -4321,7 +4517,7 @@
       <div class="page-header">
         <div>
           <h1 class="page-title">AI 助教</h1>
-          <p class="page-subtitle">严格基于本机 PPT、原始 ASR 与作业原文回答；支持零模型全库秒级检索与右侧原文溯源</p>
+          <p class="page-subtitle">严格基于本机课程信息、教务备注、原始 ASR 与作业原文回答；支持零模型检索与原文溯源</p>
         </div>
         <div class="toolbar-group">
           <div class="pill-tabs" role="tablist">
@@ -4331,6 +4527,7 @@
           ${mode === "chat" ? `<button type="button" class="btn btn-secondary btn-sm" data-clear-copilot>${ICONS.trash} 清空对话</button>` : ""}
         </div>
       </div>
+      ${courseContextBanner}
 
       <div class="copilot-layout">
         <aside class="card copilot-scope-panel">
@@ -4388,7 +4585,7 @@
             mode === "search"
               ? searchBlock
               : `<div class="prompt-cards-grid">
-                  ${PROMPT_CARDS.map(
+                  ${dynamicPromptCards.map(
                     (prompt) => `
                     <button type="button" class="prompt-card" data-copilot-prompt="${esc(prompt.query)}">
                       <div class="prompt-card-title">${ICONS.sparkles} ${esc(prompt.title)}</div>
@@ -5119,7 +5316,8 @@
       </div>`);
   };
 
-  const openAddHomework = (courseId) => {
+  const openAddHomework = (courseId, preset = null) => {
+    const pre = preset && typeof preset === "object" ? preset : {};
     const courseOptions = state.courses
       .map((course) => `<option value="${esc(course.id)}" ${course.id === courseId ? "selected" : ""}>${esc(course.name)}</option>`)
       .join("");
@@ -5127,12 +5325,16 @@
       <div class="modal-card" style="max-width:620px">
         <div class="modal-header">
           <div>
-            <h2 class="modal-title">添加作业</h2>
-            <p class="modal-subtitle">记录作业与截止时刻，支持随时原地改期或勾选完成（学在浙大同步默认关闭）。</p>
+            <h2 class="modal-title">${pre.source === "asr" ? "从课堂原话转为作业 DDL" : "添加作业"}</h2>
+            <p class="modal-subtitle">${pre.source === "asr" ? "已自动填入课堂原话与出处，核对标题与截止日期后点击保存即可同步进课表与 .ics。" : "记录作业与截止时刻，支持随时原地改期或勾选完成（学在浙大同步默认关闭）。"}</p>
           </div>
           <button type="button" class="icon-btn" data-close-modal aria-label="关闭">✕</button>
         </div>
         <div class="modal-body">
+          <input type="hidden" id="new-hw-source" value="${esc(pre.source || "manual")}" />
+          <input type="hidden" id="new-hw-source-ref" value="${esc(pre.sourceRef || "")}" />
+          <input type="hidden" id="new-hw-evidence" value="${esc(pre.evidence || "")}" />
+          <input type="hidden" id="new-hw-due-text" value="${esc(pre.dueText || "")}" />
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
             <div class="field-group">
               <label class="field-label" for="new-hw-course">所属课程 *</label>
@@ -5145,25 +5347,25 @@
           </div>
           <div class="field-group">
             <label class="field-label" for="new-hw-title">作业标题 *</label>
-            <input id="new-hw-title" class="input" placeholder="如 课后习题第 3 章" data-autofocus />
+            <input id="new-hw-title" class="input" placeholder="如 课后习题第 3 章" value="${esc(pre.title || "")}" data-autofocus />
           </div>
           <div class="field-group">
             <label class="field-label" for="new-hw-desc">要求原文</label>
-            <textarea id="new-hw-desc" class="input" rows="4" placeholder="按老师原话记录要求，不要改写条件与截止时间"></textarea>
+            <textarea id="new-hw-desc" class="input" rows="4" placeholder="按老师原话记录要求，不要改写条件与截止时间">${esc(pre.description || "")}</textarea>
           </div>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
             <div class="field-group">
               <label class="field-label" for="new-hw-due-date">截止日期</label>
-              <input id="new-hw-due-date" class="input mono" type="date" />
+              <input id="new-hw-due-date" class="input mono" type="date" value="${esc(pre.dueDate || "")}" />
             </div>
             <div class="field-group">
               <label class="field-label" for="new-hw-due-time">截止时刻</label>
-              <input id="new-hw-due-time" class="input mono" type="time" />
+              <input id="new-hw-due-time" class="input mono" type="time" value="${esc(pre.dueTime || "")}" />
             </div>
           </div>
           <div class="field-group">
             <label class="field-label" for="new-hw-submit">提交方式</label>
-            <input id="new-hw-submit" class="input" placeholder="如 学在浙大在线提交 PDF" />
+            <input id="new-hw-submit" class="input" placeholder="如 学在浙大在线提交 PDF" value="${esc(pre.submitMethod || "")}" />
           </div>
         </div>
         <div class="modal-footer">
@@ -5171,7 +5373,98 @@
           <button type="button" class="btn btn-primary" data-create-hw>保存作业</button>
         </div>
       </div>`);
-    fillLessonSelect("new-hw-course", "new-hw-lesson", true).catch(() => {});
+    fillLessonSelect("new-hw-course", "new-hw-lesson", true)
+      .then(() => {
+        if (pre.lessonId) {
+          const sel = document.getElementById("new-hw-lesson");
+          if (sel) sel.value = pre.lessonId;
+        }
+      })
+      .catch(() => {});
+  };
+
+  const openAiScanCourseModal = async (courseId) => {
+    const course = courseById(courseId);
+    if (!course) return;
+    if (!activeCopilotModel()) {
+      openModelSetupModal();
+      toast("配置任意 AI 模型后即可一键精提整门课的口头作业与考核规则", "info");
+      return;
+    }
+    openModal(`<div class="modal-card" style="max-width:640px">
+      <div class="modal-header">
+        <div>
+          <h2 class="modal-title">${ICONS.sparkles} AI 精提作业与考核</h2>
+          <p class="modal-subtitle">正在分析《${esc(course.name)}》全部讲次的课堂原话与教务备注…</p>
+        </div>
+        <button type="button" class="icon-btn" data-close-modal aria-label="关闭">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="empty-state" style="padding:36px 12px"><span class="spinner spinner-lg"></span><strong>正在从课堂转写提炼结构化作业与考核要求…</strong><span>所有提取结果均会保留原话依据，由你勾选确认后再入库。</span></div>
+      </div>
+    </div>`, { noFocus: true });
+    try {
+      const data = await api(`/api/courses/${encodeURIComponent(courseId)}/scan-assignments`, {
+        method: "POST",
+        body: { useAi: true }
+      });
+      const items = asArray(data.extractedAssignments);
+      const assessmentSummary = String(data.assessmentSummary || "").trim();
+      state.aiScanModal = { courseId, items, assessmentSummary };
+      openModal(`<div class="modal-card" style="max-width:680px">
+        <div class="modal-header">
+          <div>
+            <h2 class="modal-title">${ICONS.sparkles} AI 提炼结果 · ${esc(course.name)}</h2>
+            <p class="modal-subtitle">模型 ${esc(data.modelUsed || "")} · 请核对原话依据，勾选需要加入 DDL 清单的条目。</p>
+          </div>
+          <button type="button" class="icon-btn" data-close-modal aria-label="关闭">✕</button>
+        </div>
+        <div class="modal-body" style="display:flex;flex-direction:column;gap:14px">
+          ${
+            assessmentSummary
+              ? `<div class="course-remarks-callout" style="margin-top:0">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px">
+                    <b>识别到的考核与评分方式</b>
+                    <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer">
+                      <input type="checkbox" id="ai-scan-save-assessment" checked />
+                      <span>同步写入课程「考核方式」</span>
+                    </label>
+                  </div>
+                  <div>${esc(assessmentSummary)}</div>
+                </div>`
+              : ""
+          }
+          ${
+            items.length
+              ? `<div style="display:flex;flex-direction:column;gap:8px">${items
+                  .map(
+                    (item, idx) => `<label class="card" style="padding:12px 14px;display:flex;gap:10px;align-items:flex-start;cursor:pointer">
+                      <input type="checkbox" data-ai-scan-idx="${idx}" checked style="margin-top:3px" />
+                      <div style="flex:1;min-width:0">
+                        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:4px">
+                          <b>${esc(item.title)}</b>
+                          ${item.dueDate || item.dueText ? `<span class="badge badge-amber mono">${esc(item.dueDate || item.dueText)}</span>` : ""}
+                          ${item.submitMethod ? `<span class="badge badge-neutral">${esc(item.submitMethod)}</span>` : ""}
+                          ${item.sourceRef ? `<span class="badge badge-blue mono">${esc(item.sourceRef)}</span>` : ""}
+                        </div>
+                        ${item.description ? `<div style="font-size:12.5px;color:var(--ink-secondary);margin-bottom:4px">${esc(item.description)}</div>` : ""}
+                        ${item.evidence ? `<div style="font-size:12px;color:var(--ink-muted)">原话依据：${esc(item.evidence)}</div>` : ""}
+                      </div>
+                    </label>`
+                  )
+                  .join("")}</div>`
+              : `<div class="empty-state" style="padding:24px 12px"><strong>未在当前课堂转写中提炼出新的明确作业</strong><span>${esc(data.message || "说明老师可能尚未在已采集的讲次里布置作业，或已在下方列表展示。")}</span></div>`
+          }
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-close-modal>关闭</button>
+          ${items.length || assessmentSummary ? `<button type="button" class="btn btn-primary" data-ai-scan-apply>确认写入已勾选内容</button>` : ""}
+        </div>
+      </div>`);
+    } catch (err) {
+      closeModal(false);
+      toast(err.message || "AI 提炼失败", "error");
+    }
   };
 
   const openEditHomework = async (assignmentId) => {
@@ -9471,17 +9764,202 @@
               description: ((document.getElementById("new-hw-desc") || {}).value || "").trim(),
               dueDate: ((document.getElementById("new-hw-due-date") || {}).value || "").trim(),
               dueTime: ((document.getElementById("new-hw-due-time") || {}).value || "").trim(),
-              submitMethod: ((document.getElementById("new-hw-submit") || {}).value || "").trim()
+              dueText: ((document.getElementById("new-hw-due-text") || {}).value || "").trim(),
+              submitMethod: ((document.getElementById("new-hw-submit") || {}).value || "").trim(),
+              source: ((document.getElementById("new-hw-source") || {}).value || "").trim() || "manual",
+              sourceRef: ((document.getElementById("new-hw-source-ref") || {}).value || "").trim(),
+              evidence: ((document.getElementById("new-hw-evidence") || {}).value || "").trim()
             }
           });
           closeModal(false);
           await refreshAssignments();
           if (state.details.has(courseId)) await loadCourseDetail(courseId, { force: true });
+          if (state.activeLessonId && state.lessonData && state.lessonData.lesson) {
+            await loadLesson(courseId, state.activeLessonId).catch(() => {});
+          }
           toast("作业已添加", "success");
           if (data.assignment && data.assignment.id) state.expandedHw.add(data.assignment.id);
           renderAll({ keepScroll: true });
         } catch (err) {
           toast(err.message, "error");
+        }
+        return;
+      }
+
+      const quickSearchBtn = closest("[data-copilot-quick-search]");
+      if (quickSearchBtn) {
+        const kw = quickSearchBtn.dataset.copilotQuickSearch || "";
+        await runCopilotOfflineSearch(kw);
+        return;
+      }
+
+      const askCourseBtn = closest("[data-ask-course-ai]");
+      if (askCourseBtn) {
+        const cid = askCourseBtn.dataset.askCourseAi || "";
+        if (cid) {
+          state.copilot.courseIds = new Set([cid]);
+          state.copilotSearch.mode = activeCopilotModel() ? "chat" : "search";
+          navigateTo("copilot");
+        }
+        return;
+      }
+
+      const askLessonBtn = closest("[data-ask-lesson-ai]");
+      if (askLessonBtn) {
+        const [cid, lid] = String(askLessonBtn.dataset.askLessonAi || "").split("|");
+        if (cid) {
+          state.copilot.courseIds = new Set([cid]);
+          state.copilotSearch.mode = activeCopilotModel() ? "chat" : "search";
+          const course = courseById(cid);
+          const lesson = state.lessonData && state.lessonData.lesson;
+          const lNum = lesson ? pick(lesson, "indexNum", "index_num") : "";
+          navigateTo("copilot");
+          requestAnimationFrame(() => {
+            const input = document.getElementById("copilot-input") || document.getElementById("copilot-search-input");
+            if (input && activeCopilotModel()) {
+              input.value = `请梳理《${(course && course.name) || "本课"}》第 ${lNum || ""} 讲的核心考点、公式与老师口头交代的作业要求，并附带引用。`;
+              input.focus();
+            }
+          });
+        }
+        return;
+      }
+
+      const clueFilterBtn = closest("[data-clue-filter]");
+      if (clueFilterBtn) {
+        state.courseClueFilter = clueFilterBtn.dataset.clueFilter || "all";
+        renderAll({ keepScroll: true });
+        return;
+      }
+
+      const clueDismissBtn = closest("[data-clue-dismiss]");
+      if (clueDismissBtn) {
+        const id = clueDismissBtn.dataset.clueDismiss;
+        if (id) state.dismissedClueIds.add(id);
+        renderAll({ keepScroll: true });
+        return;
+      }
+
+      const clueJumpBtn = closest("[data-clue-jump]");
+      if (clueJumpBtn) {
+        const [cid, lid, pageStr, secStr] = String(clueJumpBtn.dataset.clueJump || "").split("|");
+        if (cid && lid) {
+          await openSearchResult({
+            docType: "asr",
+            courseId: cid,
+            lessonId: lid,
+            page: pageStr ? Number(pageStr) : null,
+            timestampSec: secStr !== "" ? Number(secStr) : null
+          });
+        }
+        return;
+      }
+
+      const clueToHwBtn = closest("[data-clue-to-hw]");
+      if (clueToHwBtn) {
+        const [cid, clueId] = String(clueToHwBtn.dataset.clueToHw || "").split("|");
+        const detail = state.details.get(cid);
+        const pool = [
+          ...asArray(detail && detail.detectedClues),
+          ...asArray(state.lessonData && state.lessonData.detectedClues)
+        ];
+        const clue = pool.find((item) => item && item.id === clueId);
+        if (clue) {
+          const ref = `${clue.lessonIndex ? `第${clue.lessonIndex}讲` : "课次"}${clue.page ? ` P.${clue.page}` : ""} · ${fmtDuration(clue.startSec)}`;
+          openAddHomework(cid, {
+            lessonId: clue.lessonId || "",
+            title: clue.suggestedTitle || "课堂口头作业",
+            description: clue.quote || "",
+            dueDate: clue.suggestedDueDate || "",
+            dueText: clue.deadlineText || "",
+            source: "asr",
+            sourceRef: ref,
+            evidence: clue.quote || ""
+          });
+        }
+        return;
+      }
+
+      const clueToRuleBtn = closest("[data-clue-to-rule]");
+      if (clueToRuleBtn) {
+        const [cid, clueId] = String(clueToRuleBtn.dataset.clueToRule || "").split("|");
+        const detail = state.details.get(cid);
+        const course = (detail && detail.course) || courseById(cid);
+        const clue = asArray(detail && detail.detectedClues).find((item) => item && item.id === clueId);
+        if (course && clue) {
+          const existingRules = courseRules(course);
+          const ref = `${clue.lessonIndex ? `第${clue.lessonIndex}讲` : "课次"}${clue.page ? ` P.${clue.page}` : ""} ${fmtDuration(clue.startSec)}`;
+          const line = `[${ref}] ${clue.quote}`;
+          const nextAssessment = existingRules.assessment ? `${existingRules.assessment}\n${line}` : line;
+          try {
+            await api(`/api/courses/${encodeURIComponent(cid)}`, {
+              method: "PATCH",
+              body: { rules: { ...existingRules, assessment: nextAssessment } }
+            });
+            state.dismissedClueIds.add(clueId);
+            await loadCourseDetail(cid, { force: true });
+            toast("已记入课程「考核方式」", "success");
+            renderAll({ keepScroll: true });
+          } catch (err) {
+            toast(err.message || "保存失败", "error");
+          }
+        }
+        return;
+      }
+
+      const aiScanBtn = closest("[data-ai-scan-course]");
+      if (aiScanBtn) {
+        const cid = aiScanBtn.dataset.aiScanCourse || "";
+        if (cid) await openAiScanCourseModal(cid);
+        return;
+      }
+
+      if (closest("[data-ai-scan-apply]")) {
+        const scan = state.aiScanModal;
+        if (!scan) return;
+        const checkedIdx = [...document.querySelectorAll("[data-ai-scan-idx]:checked")].map((el) =>
+          Number(el.dataset.aiScanIdx)
+        );
+        const saveAssessment = Boolean((document.getElementById("ai-scan-save-assessment") || {}).checked);
+        let savedHw = 0;
+        try {
+          for (const idx of checkedIdx) {
+            const item = scan.items[idx];
+            if (!item || !item.title) continue;
+            await api("/api/assignments", {
+              method: "POST",
+              body: {
+                courseId: scan.courseId,
+                lessonId: item.lessonId || "",
+                title: item.title,
+                description: item.description || "",
+                dueDate: item.dueDate || "",
+                dueTime: item.dueTime || "",
+                dueText: item.dueText || "",
+                submitMethod: item.submitMethod || "",
+                source: "asr",
+                sourceRef: item.sourceRef || "",
+                evidence: item.evidence || ""
+              }
+            });
+            savedHw += 1;
+          }
+          if (saveAssessment && scan.assessmentSummary) {
+            const course = courseById(scan.courseId);
+            const existingRules = course ? courseRules(course) : {};
+            await api(`/api/courses/${encodeURIComponent(scan.courseId)}`, {
+              method: "PATCH",
+              body: { rules: { ...existingRules, assessment: scan.assessmentSummary } }
+            });
+          }
+          state.aiScanModal = null;
+          closeModal(false);
+          await refreshAssignments();
+          await loadCourseDetail(scan.courseId, { force: true });
+          toast(`已写入 ${savedHw} 项作业${saveAssessment && scan.assessmentSummary ? "并更新考核方式" : ""}`, "success");
+          renderAll({ keepScroll: true });
+        } catch (err) {
+          toast(err.message || "保存失败", "error");
         }
         return;
       }
